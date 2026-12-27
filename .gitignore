@@ -2,6 +2,8 @@
 chronicle.db
 chronicle.db-wal
 chronicle.db-shm
+chat-inbox.db
+chat-inbox.db-journal
 chronicle-artifacts/
 chronicle-snapshots.jsonl
 ssot-ledger.jsonl

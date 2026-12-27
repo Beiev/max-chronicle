@@ -25,7 +25,7 @@ commands to the ``chronicle`` CLI as ``chronicle inbox``.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -93,6 +93,19 @@ CREATE TABLE sightings(
     received_at_utc TEXT NOT NULL
 );
 CREATE UNIQUE INDEX sightings_once ON sightings(item_id, source, external_id) WHERE external_id IS NOT NULL;
+-- The other direction (chat_profile): the lines a chat assistant may read, each approved on its own.
+CREATE TABLE profile_lines(
+    id TEXT PRIMARY KEY,
+    content_hash TEXT NOT NULL UNIQUE,
+    text TEXT NOT NULL,
+    section TEXT,
+    status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed', 'approved', 'removed')),
+    proposed_at_utc TEXT NOT NULL,
+    proposed_by TEXT NOT NULL,
+    decided_at_utc TEXT,
+    decided_by TEXT
+);
+CREATE TABLE bridge_state(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 _LINK = re.compile(r"https?://|\bwww\.", re.IGNORECASE)
@@ -152,7 +165,7 @@ def flags_of(text: str, *, redacted: bool = False) -> list[str]:
     return [name for name, present in found.items() if present]
 
 
-def _name(value: str, what: str) -> str:
+def checked_name(value: str, what: str) -> str:
     cleaned = redact(str(value or "").strip()).text
     if not cleaned or len(cleaned) > MAX_NAME_CHARS:
         raise InboxError(f"{what} must be 1 to {MAX_NAME_CHARS} characters")
@@ -228,7 +241,7 @@ class ChatInbox:
         if application_id != APPLICATION_ID:
             raise InboxError(f"{self.path} is another application's database, not a chat inbox")
         if version != SCHEMA_VERSION:
-            raise InboxError(f"{self.path} has inbox schema {version}; this version of Chronicle knows {SCHEMA_VERSION}")
+            raise InboxError(f"{self.path} has inbox schema {version}; this Chronicle knows {SCHEMA_VERSION}")
 
     def add(self, text: str, *, source: str, client: str, external_id: str | None = None,
             captured_at: str | None = None) -> dict[str, Any]:
@@ -249,8 +262,8 @@ class ChatInbox:
             raise InboxError("text must not be empty")
         if len(text) > MAX_TEXT_CHARS:
             raise InboxError(f"text has {len(text)} characters; the limit is {MAX_TEXT_CHARS}")
-        source, client = _name(source, "source"), _name(client, "client")
-        external_id = _name(external_id, "external_id") if external_id is not None else None
+        source, client = checked_name(source, "source"), checked_name(client, "client")
+        external_id = checked_name(external_id, "external_id") if external_id is not None else None
         captured_at = _utc(captured_at)
         cleaned = redact(text.strip())
         digest, now = content_hash(cleaned.text), utc_now()
@@ -259,7 +272,8 @@ class ChatInbox:
             item_id = row["id"] if row else str(uuid.uuid4())
             if row is None:
                 connection.execute(
-                    "INSERT INTO items(id, content_hash, raw_text, flags_json, created_at_utc) VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO items(id, content_hash, raw_text, flags_json, created_at_utc)"
+                    " VALUES (?, ?, ?, ?, ?)",
                     (item_id, digest, cleaned.text,
                      json.dumps(flags_of(cleaned.text, redacted=bool(cleaned.count))), now),
                 )
@@ -357,7 +371,7 @@ class ChatInbox:
         """
         from .service import record_event  # noqa: PLC0415 - the inbox itself needs none of the service
 
-        by = _name(by, "by")
+        by = checked_name(by, "by")
         item = self.get(reference)
         with self.transaction() as connection:
             row = connection.execute("SELECT * FROM items WHERE id = ?", (item["id"],)).fetchone()
@@ -391,7 +405,7 @@ class ChatInbox:
 
     def reject(self, reference: str, *, by: str, reason: str | None = None) -> dict[str, Any]:
         """Decide against the item. It stays here, so a repeat of its text is not a new item."""
-        by = _name(by, "by")
+        by = checked_name(by, "by")
         item = self.get(reference)
         with self.transaction() as connection:
             row = connection.execute("SELECT status, accept_json FROM items WHERE id = ?", (item["id"],)).fetchone()
@@ -471,7 +485,7 @@ def _line(item: dict[str, Any]) -> str:
             f"{'  [' + ', '.join(marks) + ']' if marks else ''}\n    {text}")
 
 
-def _emit(args: argparse.Namespace, payload: dict[str, Any], lines: Sequence[str]) -> int:
+def emit(args: argparse.Namespace, payload: dict[str, Any], lines: Sequence[str]) -> int:
     if args.json:
         print(json.dumps({"notice": DATA_NOTICE, **payload}, ensure_ascii=False, indent=2))
     else:
@@ -489,7 +503,7 @@ def _read_text(args: argparse.Namespace) -> str:
 
 def _cmd_add(args: argparse.Namespace, inbox: ChatInbox, manifest: dict[str, Any]) -> int:
     added = inbox.add(_read_text(args), source=args.source, client=args.client, captured_at=args.captured_at)
-    return _emit(args, added, [added["result"], _line(added["item"])])
+    return emit(args, added, [added["result"], _line(added["item"])])
 
 
 def _cmd_import(args: argparse.Namespace, inbox: ChatInbox, manifest: dict[str, Any]) -> int:
@@ -498,19 +512,19 @@ def _cmd_import(args: argparse.Namespace, inbox: ChatInbox, manifest: dict[str, 
     new = sum(1 for result in done.results if result["result"] == "stored")
     lines = [f"{new} new, {len(done.results) - new} already here, {len(done.skipped)} lines outside the list"]
     lines += [f"    not imported: {printable(line)}" for line in done.skipped]
-    return _emit(args, {"stored": new, "repeats": len(done.results) - new, "skipped": done.skipped}, lines)
+    return emit(args, {"stored": new, "repeats": len(done.results) - new, "skipped": done.skipped}, lines)
 
 
 def _cmd_list(args: argparse.Namespace, inbox: ChatInbox, manifest: dict[str, Any]) -> int:
     items = inbox.items(None if args.status == "all" else args.status)
     lines = [DATA_NOTICE, *map(_line, items)] if items else [f"No {args.status} items."]
-    return _emit(args, {"counts": inbox.counts(), "items": items}, lines)
+    return emit(args, {"counts": inbox.counts(), "items": items}, lines)
 
 
 def _cmd_show(args: argparse.Namespace, inbox: ChatInbox, manifest: dict[str, Any]) -> int:
     item = inbox.get(args.item)
     details = {key: value for key, value in item.items() if key != "raw_text"}
-    return _emit(args, {"item": item}, [DATA_NOTICE, printable(json.dumps(details, ensure_ascii=False, indent=2)), "",
+    return emit(args, {"item": item}, [DATA_NOTICE, printable(json.dumps(details, ensure_ascii=False, indent=2)), "",
                                         printable(item["raw_text"])])
 
 
@@ -520,7 +534,7 @@ def _cmd_accept(args: argparse.Namespace, inbox: ChatInbox, manifest: dict[str, 
     results = [inbox.accept(item, manifest, by=args.by, text=args.text, why=args.why, project=args.project,
                             task_id=args.task_id, domain=args.domain, category=args.category)
                for item in args.items]
-    return _emit(args, {"results": results}, [
+    return emit(args, {"results": results}, [
         f"{result['result']}: {result['item']['id'][:SHORT_ID_CHARS]} is event {result['event_id']}"
         + (" (finished an interrupted accept with the values given then)" if result["resumed"] else "")
         for result in results])
@@ -528,11 +542,12 @@ def _cmd_accept(args: argparse.Namespace, inbox: ChatInbox, manifest: dict[str, 
 
 def _cmd_reject(args: argparse.Namespace, inbox: ChatInbox, manifest: dict[str, Any]) -> int:
     results = [inbox.reject(item, by=args.by, reason=args.reason) for item in args.items]
-    return _emit(args, {"results": results},
+    return emit(args, {"results": results},
                  [f"rejected: {result['item']['id'][:SHORT_ID_CHARS]}" for result in results])
 
 
-def _run(args: argparse.Namespace) -> int:
+def run_inbox_command(args: argparse.Namespace) -> int:
+    """Run the chosen command on the workspace's inbox; a refusal is one line on stderr."""
     try:
         manifest = _manifest(args)
         return args.inbox_handler(args, ChatInbox(inbox_path(manifest)), manifest)
@@ -590,24 +605,30 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     """Offer the inbox as ``chronicle inbox``, for the main CLI's parser."""
     parser = sub.add_parser("inbox", help="Text from chat assistants, waiting for the operator's decision")
     _configure(parser)
-    parser.set_defaults(handler=_run)
+    parser.set_defaults(handler=run_inbox_command)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Run the inbox commands on their own, without the ``chronicle`` CLI."""
-    parser = argparse.ArgumentParser(prog="python -m max_chronicle.chat_inbox",
-                                     description="Text from chat assistants, waiting for the operator's decision.")
+def run_module(prog: str, description: str, configure: Callable[[argparse.ArgumentParser], None],
+               argv: Sequence[str] | None) -> int:
+    """Run a chat-bridge module's commands on their own, without the ``chronicle`` CLI."""
+    parser = argparse.ArgumentParser(prog=f"python -m {prog}", description=description)
     parser.add_argument("--manifest", type=Path, default=None, help="Path to SSOT_MANIFEST.toml")
     parser.add_argument("--db", type=Path, default=None, help="Override path to chronicle.db")
-    _configure(parser)
+    configure(parser)
     args = parser.parse_args(argv)
     try:
         if args.manifest is None:
             args.manifest = default_manifest_path(resolve_status_root(manifest_path=None, automation_path=None))
-        return _run(args)
+        return run_inbox_command(args)
     except (ChronicleConfigError, MigrationError) as exc:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_REFUSED
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """The inbox commands as a program of their own."""
+    return run_module("max_chronicle.chat_inbox", "Text from chat assistants, waiting for the operator's decision.",
+                      _configure, argv)
 
 
 if __name__ == "__main__":

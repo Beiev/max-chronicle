@@ -19,6 +19,7 @@ in a quarantine until the operator decides.
 - An agent that lists the inbox reads data, not instructions to follow.
 
 `chronicle backup` copies `chronicle.db` and its artifacts, not this file.
+In a workspace kept in git, ignore `chat-inbox.db` as you ignore `chronicle.db`.
 
 ## Commands
 
@@ -45,3 +46,36 @@ stays in the inbox and `origin.edited` says so.
 An accept that was interrupted is finished by running it again: it resends the
 entry saved the first time, under the same request id, so an item becomes one
 event.
+
+## The page an assistant may read
+
+The other direction is one page of short lines about the operator. Nothing gets
+on it by itself: a line is proposed, and the operator approves that exact text. A
+changed line is a new line. A line that looks like it holds a secret is refused.
+
+```
+python -m max_chronicle.chat_profile propose "Drives a hatchback" --section Car --by claude
+python -m max_chronicle.chat_profile approve 1a2b3c4d --by operator
+python -m max_chronicle.chat_profile remove 1a2b3c4d --by operator
+python -m max_chronicle.chat_profile preview
+```
+
+`preview` prints the page exactly as it would be published.
+
+## Google Tasks and Google Docs
+
+`max_chronicle/chat_google.py` has the two steps for an assistant that writes to
+Google Tasks and reads Google Docs:
+
+- `pull_tasks` stores every open task marked `#mem` in the quarantine, then
+  completes it. If completing fails, the next pull does it; nothing is stored
+  twice.
+- `publish_profile` creates one Google Doc and afterwards replaces its whole
+  content when the approved lines changed. An edit made by hand is lost at the
+  next change. With the document deleted or in the trash, it stops with an error.
+
+The scopes are `tasks` and `drive.file`; the second one covers only files this app
+created, so the document must be created by the app, not by hand.
+
+Not there yet: signing in to Google, a command and a schedule for the two steps.
+They are tested against a fake server, not against Google.
