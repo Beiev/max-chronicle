@@ -264,9 +264,9 @@ def _linked(connection, item: dict[str, Any], trace: str | None, marks: curation
     """The direct links of a record, or with *trace* the whole chain one way; a fact's are its event's."""
     target = item["event"]["id"] if item["kind"] == "fact" else item["id"]
     if trace is None:
-        near = links.around(connection, target, marks.replaced)
+        near = links.around(connection, target, marks)
         return {"links": near} if near else {}
-    return {"trace": {"direction": trace} | links.trace(connection, target, trace, marks.replaced)}
+    return {"trace": {"direction": trace} | links.trace(connection, target, trace, marks)}
 
 
 def get_items(manifest: dict[str, Any], ids: list[str], *, trace: str | None = None) -> dict[str, Any]:

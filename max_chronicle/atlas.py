@@ -39,7 +39,7 @@ import time
 from typing import Any
 import zlib
 
-from . import curation
+from . import curation, links
 from .agent_surface import get_items, gist, index_view
 from .brief import _read_only
 from .embeddings import active_profile
@@ -781,7 +781,10 @@ def search_payload(manifest: dict[str, Any], query: str) -> dict[str, Any]:
 def item_payload(manifest: dict[str, Any], identifier: str) -> dict[str, Any] | None:
     """One event or note in full for the side panel, redacted again on the way out; None when hidden or unknown.
 
-    ``copies`` are the memories hidden as copies of it, to restore.
+    ``copies`` are the memories hidden as copies of it, to restore; ``path`` is
+    the way it came to be and what came of it (``links.path``); ``holds`` is the
+    current fact it set; ``correction`` says that the operator wrote it here in
+    place of another, and can take it back.
     """
     kind, _, key = identifier.partition(":")
     if kind not in ("event", "note"):
@@ -790,10 +793,21 @@ def item_payload(manifest: dict[str, Any], identifier: str) -> dict[str, Any] | 
         if kind == "event" and connection.execute(
                 f"SELECT 1 FROM events e WHERE e.id = ? AND {_SHOWN_EVENT}", (key,)).fetchone() is None:
             return None
+        marks = curation.marks(connection)
         copies = [{"id": copy, "label": label, **mark.public()}
-                  for copy, mark in curation.marks(connection).copies_of(identifier)
-                  if (label := _copy_label(connection, copy)) is not None]
+                  for copy, mark in marks.copies_of(identifier) if (label := _copy_label(connection, copy)) is not None]
+        extra: dict[str, Any] = {"copies": copies}
+        if (way := links.path(connection, identifier, marks)) is not None:
+            extra["path"] = way | {"steps": [step | {"text": _label(step["text"])} for step in way["steps"]]}
+        if kind == "event":
+            held = connection.execute("SELECT slot_key, value_key FROM current_facts WHERE event_id = ?", (key,)).fetchone()
+            if held is not None:
+                extra["holds"] = {"slot": held["slot_key"], "value": redact(held["value_key"]).text}
+            of = connection.execute("SELECT json_extract(payload_json, '$.correction.of') FROM events "
+                                    "WHERE id = ? AND source_kind = ?", (key, curation.SOURCE_KIND)).fetchone()
+            if of is not None and of[0]:
+                extra["correction"] = {"of": of[0]}
     found = get_items(manifest, [identifier])["items"]
     if not found:
         return None
-    return redact_value(found[0], skip_keys=_ITEM_IDENTIFIERS)[0] | {"copies": copies}
+    return redact_value(found[0], skip_keys=_ITEM_IDENTIFIERS)[0] | extra

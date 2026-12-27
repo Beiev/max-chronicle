@@ -349,6 +349,8 @@ def _record_fact(connection, entry, episode_id, event_id, evidence, now, identit
         current is not None
         and current["value_key"] == fact["value"]
         and current["kind"] == fact["kind"]
+        # The record that set it goes out of date with this write: the value moves to this one.
+        and f"event:{current['event_id']}" not in (entry.get("replaces") or [])
     )
     expected = fact.get("supersedes")
     if expected and (current is None or current["id"] != expected):
