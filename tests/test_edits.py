@@ -240,3 +240,13 @@ def test_the_page_corrects_through_the_server_and_only_from_itself(chronicle_san
         assert item["holds"] == {"slot": "backup.daily", "value": "9"} and item["correction"] == {"of": _event(old)}
         assert client.post("/ui/api/atlas/action", json={"action": "correct", "target": _event(old), "text": "x"},
                            headers=headers).status_code == 409
+
+
+def test_a_fact_of_another_scope_is_named_with_its_scope(loaded_manifest) -> None:
+    held = _record(loaded_manifest, "Staging", task_id="deploy", fact={"slot": "deploy.target", "value": "staging", "kind": "decision"})
+    fact = {"slot": "deploy.target", "value": "production", "kind": "decision", "supersedes": held["fact_id"]}
+    with pytest.raises(ValueError, match="belongs to domain global, project demo, task_id deploy"):
+        _record(loaded_manifest, "Production", fact=fact)
+    new = _record(loaded_manifest, "Production", task_id="deploy", fact=fact)
+    with pytest.raises(ValueError, match=f"that is {new['fact_id']} now"):
+        _record(loaded_manifest, "Staging again", task_id="deploy", fact=fact | {"value": "staging"})

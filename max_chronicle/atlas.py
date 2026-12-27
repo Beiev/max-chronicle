@@ -157,8 +157,9 @@ def _task_key(project: str | None, task_id: str) -> str:
 
 
 def _flags(marks: curation.Marks, target: str) -> dict[str, int | None]:
-    """The marks a node carries: ``pi`` pinned to the brief, ``st`` stale."""
-    return {"pi": 1 if target in marks.pinned else None, "st": 1 if target in marks.stale else None}
+    """The marks a node carries: ``pi`` pinned to the brief, ``st`` stale, ``rp`` replaced by a newer record."""
+    return {"pi": 1 if target in marks.pinned else None, "st": 1 if target in marks.stale else None,
+            "rp": 1 if target in marks.replaced else None}
 
 
 def _events(connection, identities, graph: _Graph, marks: curation.Marks) -> None:

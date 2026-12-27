@@ -30,6 +30,8 @@ import { pickNode, pickEdge } from "./pick.js";
 import { Timeline, momentAt } from "./timeline.js";
 import { el, kindChip } from "./panel.js";
 import { Cards } from "./cards.js";
+import { Editor } from "./edit.js";
+import { onMap, past } from "./way.js";
 import { readPlace, writePlace, dayOf, dayStart, dayEnd } from "./urlstate.js";
 
 const LAYOUT_KEY = "chronicle.atlas.layout.v2";
@@ -76,9 +78,15 @@ const FACE_SHOWN = 0.42;
 const FACE_TURNED_TO = 0.5;
 /** @type {Record<string, string>} */
 const DONE = {
-  pin: "Pinned to the brief.", unpin: "Unpinned from the brief.", stale: "Marked stale.", fresh: "Marked current again.",
-  duplicate: "The copy is hidden.", restore: "The copy is back.",
+  pin: "Pinned to the brief.", unpin: "Unpinned from the brief.", stale: "Marked: it no longer holds.", fresh: "It holds again.",
+  duplicate: "The copy is hidden.", restore: "The copy is back.", link: "Linked.", unlink: "The link is taken back.",
+  correct: "Saved. Agents get the new record first.", withdraw: "Taken back: the earlier record holds again.",
 };
+/** The action that takes another back. @type {Record<string, string>} */
+const UNDO = { pin: "unpin", unpin: "pin", stale: "fresh", fresh: "stale", link: "unlink" };
+const TOAST_MS = 20000;
+/** What the page says after it has loaded itself again to show a record written a moment ago. */
+const TOAST_KEY = "chronicle.atlas.toast";
 /** How to move around, as the card behind the question mark says it. @type {[string[], string][]} */
 const HOW = [
   [["Drag"], "turn the sky"], [["Shift", "drag"], "slide it"], [["Scroll"], "come closer"],
@@ -248,6 +256,7 @@ async function main() {
         edgeHl[link.e] = brass ? 2 : 1;
         if (brass) inked.push(link.e);
       }
+      if (way) for (const i of way.stops) if (nodeHl[i] >= 0) nodeHl[i] = Math.max(nodeHl[i], 1);
     } else if (line >= 0) {
       const e = edges[line];
       nodeHl[e.s] = nodeHl[e.t] = 2;
@@ -262,6 +271,35 @@ async function main() {
     renderer.setHighlight(nodeHl, edgeHl);
   }
   updateHighlight();
+
+  // ---------- the way of the memory in focus ----------
+  /** The steps by which it came to be, as the server told them and as they lie on the map. @type {{told: import("./way.js").Way, stops: number[], strokes: {from: number, to: number, faint: boolean}[]} | null} */
+  let way = null;
+  /** @param {string} id */
+  const find = (id) => { const i = graph.byMemoryId.get(id); return i === undefined || graph.gone[i] ? undefined : i; };
+  /**
+   * The way of the memory just opened. A reader who walks along a way keeps it as it is, unless the step they have
+   * come to knows of more: a way that changed under every step could not be followed.
+   * @param {number} i @param {import("./way.js").Way | null} found @returns {import("./way.js").Way | null}
+   */
+  function takeWay(i, found) {
+    if (i !== focus) return found;
+    const id = graph.memoryId(i);
+    if (way && way.told.steps.some((step) => step.id === id) && (!found || found.steps.length <= way.told.steps.length)) return way.told;
+    way = found ? { told: found, ...onMap(found, find) } : null;
+    timeline.marks = found ? found.steps.filter((step) => step.when).map((step) => (
+      { day: (Date.parse(/** @type {string} */ (step.when)) / 1000 - graph.span0) / DAY, past: past(step) })) : [];
+    timeline.draw();
+    updateHighlight();
+    if (way) aim(true);
+    return found;
+  }
+  function dropWay() {
+    if (!way) return;
+    way = null;
+    timeline.marks = [];
+    timeline.draw();
+  }
 
   // ---------- positions and layout ----------
   /** Where the lights would be had no galaxy turned; they glide to where the layout and the form of their galaxy put them. */
@@ -367,7 +405,8 @@ async function main() {
     const galaxy = home === null ? undefined : shaper.galaxies.get(home);
     const away = (/** @type {number} */ o) => { const there = placeOf(o); return Math.hypot(there[0] - at[0], there[1] - at[1], there[2] - at[2]); };
     // What it is joined to, the nearer four fifths: a line to another galaxy does not set the frame.
-    const near = graph.neighbours(i).filter((link) => nodeHl[link.o] >= 0 && nodes[link.o].k !== "project").map((link) => away(link.o))
+    const joined = graph.neighbours(i).map((link) => link.o).concat(way ? way.stops : []);
+    const near = joined.filter((o) => o !== i && nodeHl[o] >= 0 && nodes[o].k !== "project").map((o) => away(o))
       .sort((a, b) => a - b);
     let need = near.length ? near[Math.floor((near.length - 1) * 0.8)] * 1.25 : 0;
     /** @type {[number, number, number]} */ let target = at;
@@ -470,12 +509,12 @@ async function main() {
   }
 
   // ---------- the panel ----------
-  const panel = $("panel"), panelBody = $("panel-body"), trailBox = $("trail");
+  const panel = $("panel"), panelBody = $("panel-body"), panelFoot = $("panel-foot"), trailBox = $("trail");
   /** What the last action did, and what the panel was on when it was done. @type {{of: string, text: string, error: boolean} | null} */
   let outcome = null;
   let acting = false;
   const dateAt = (/** @type {number} */ day) => new Date(momentAt([graph.span0, graph.span1], day) * 1000);
-  const cards = new Cards(panelBody, graph, {
+  const cards = new Cards(panelBody, panelFoot, graph, {
     go: (i) => focusOn(i),
     goLine: (index) => chooseLine(index),
     act: (action, target, origin) => { act(action, target, origin); },
@@ -485,7 +524,25 @@ async function main() {
     similar: () => ({ ready: similarReady, note: similarNote }),
     acting: () => acting,
     outcome: () => (outcome && outcome.of === subject() ? outcome : null),
-    dateAt,
+    dateAt, find, way: takeWay,
+    edit: (form, i, item) => { hideToast(); if (form === "correct") editor.correct(i, item); else editor[form](i); },
+  });
+  const editor = new Editor(panelBody, panelFoot, graph, {
+    take: async (fields) => {
+      try {
+        const body = await send(fields);
+        after(fields, body);
+        return null;
+      } catch (failure) {
+        return failure instanceof Error ? failure.message : String(failure);
+      }
+    },
+    close: () => { editor.drop(); redrawPanel(); },
+    search: async (words) => {
+      const reply = await fetch(`/ui/api/search?q=${encodeURIComponent(words)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      return (reply ? reply.hits : []).map((/** @type {{id: string}} */ hit) => graph.byId.get(hit.id))
+        .filter((/** @type {number | undefined} */ i) => i !== undefined && !graph.gone[i]);
+    },
   });
 
   function renderTrail() {
@@ -508,6 +565,7 @@ async function main() {
   }
   /** Draws again what the panel shows, without the rise of a new card. */
   function redrawPanel() {
+    if (editor.open) return;  // a form holds what the operator is typing
     panelBody.classList.add("still");
     if (focus >= 0) cards.node(focus);
     else if (line >= 0) cards.line(line);
@@ -517,8 +575,11 @@ async function main() {
   /** @param {number} i @param {Move} [move] */
   function focusOn(i, move = "step") {
     if (graph.gone[i]) return;  // hidden as a copy since the map loaded
+    if (editor.pick && move === "step" && graph.memoryId(i)) { editor.pick(i); return; }
+    editor.drop();
     awaitedLine = null;
     outcome = null;
+    if (!way?.stops.includes(i)) dropWay();
     panelBody.classList.remove("still");
     if (move !== "restore") {
       // A step shows what it steps to; an address is taken at its word.
@@ -540,6 +601,8 @@ async function main() {
   function chooseLine(index, move = "step") {
     const e = edges[index];
     if (!e || graph.gone[e.s] || graph.gone[e.t]) return;
+    editor.drop();
+    dropWay();
     awaitedLine = null;
     outcome = null;
     panelBody.classList.remove("still");
@@ -556,6 +619,8 @@ async function main() {
   /** Closes the panel and lets go of what it was on. @param {boolean} [byReader] false when the page itself is on its way elsewhere */
   function clearFocus(byReader = true) {
     const had = focus >= 0 || line >= 0 || rangeOpen;
+    editor.drop();
+    dropWay();
     focus = -1; line = -1; rangeOpen = false;
     outcome = null;
     if (byReader) awaitedLine = null;
@@ -580,6 +645,75 @@ async function main() {
     if (crypto.randomUUID) return crypto.randomUUID();
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
   }
+  /** Sends the server one thing the operator does; throws what it answered when it refused. @param {Record<string, unknown>} fields */
+  async function send(fields) {
+    const response = await fetch("/ui/api/atlas/action", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-chronicle-token": actions.token || "" },
+      body: JSON.stringify({ ...fields, request_id: requestId() }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || `The server answered HTTP ${response.status}.`);
+    return body;
+  }
+
+  // What was done, and the way back from it, for a while.
+  const toast = $("toast");
+  let toastTimer = 0;
+  /** @type {Record<string, unknown> | null} */ let undoing = null;
+  function hideToast() { toast.hidden = true; undoing = null; clearTimeout(toastTimer); }
+  /** @param {string} text @param {Record<string, unknown> | null} undo what takes it back */
+  function say(text, undo) {
+    $("toast-text").textContent = text;
+    $("toast-undo").hidden = !undo;
+    undoing = undo;
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(hideToast, TOAST_MS);
+  }
+  $("toast-undo").addEventListener("click", async () => {
+    const fields = undoing;
+    hideToast();
+    if (!fields) return;
+    try { after(fields, await send(fields), true); } catch (failure) { say(failure instanceof Error ? failure.message : String(failure), null); }
+  });
+  /**
+   * The page after the server has done what it was asked. A record written or taken back changes what the map
+   * holds: the page loads again on it, in the place it is.
+   * @param {Record<string, any>} fields what was asked @param {any} body what the server answered @param {boolean} [undone] it took something back
+   */
+  function after(fields, body, undone = false) {
+    const action = fields.action, target = fields.target;
+    editor.drop();
+    if (body.status === "unchanged") { say("Already so: nothing changed.", null); redrawPanel(); return; }
+    if ((action === "correct" || action === "withdraw") && body.record) {
+      try {
+        sessionStorage.setItem(TOAST_KEY, JSON.stringify({ text: DONE[action], undo: action === "correct" ? { action: "withdraw", target: body.record } : null }));
+      } catch { /* a browser that keeps nothing: the record is written all the same */ }
+      settleAddress();
+      history.replaceState(null, "", `#${writePlace({ ...placeNow(), line: undefined, node: `e:${body.record.slice(6)}` })}`);
+      location.reload();
+      return;
+    }
+    once.cache.clear();
+    if (action === "link" || action === "unlink") {
+      if (fields.relation === "replaces") {
+        const old = graph.byMemoryId.get(fields.of);
+        if (old !== undefined) { graph.replaced[old] = action === "link" ? 1 : 0; graph.paint(old); renderer.setNodes(graph); stale = true; }
+      }
+      dropWay();
+    } else applyAction(target, body, true);
+    const back = UNDO[action];
+    say(DONE[action] || "Done.", back && !undone ? { ...fields, action: back, why: undefined } : null);
+    redrawPanel();
+  }
+  try {
+    const left = sessionStorage.getItem(TOAST_KEY);
+    sessionStorage.removeItem(TOAST_KEY);
+    const kept = left ? JSON.parse(left) : null;
+    if (kept) say(kept.text, kept.undo);
+  } catch { /* nothing was left to say */ }
+
   /**
    * Take an action; the server writes it as the operator's event, then the map follows.
    * @param {string} action @param {string} target @param {string} [origin] the memory a copy repeats
@@ -590,27 +724,26 @@ async function main() {
     acting = true;
     outcome = null;
     redrawPanel();
-    let text = DONE[action] || "Done.", error = false;
+    let text = "", error = false;
     /** Whether the reader is still where the action was taken: its outcome is said there, or not at all. */
     let stayed = false;
+    /** @type {any} */ let body = null;
+    const fields = { action, target, of: action === "duplicate" ? origin : undefined };
     try {
-      const response = await fetch("/ui/api/atlas/action", {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-chronicle-token": actions.token || "" },
-        body: JSON.stringify({ action, target, of: action === "duplicate" ? origin : undefined, request_id: requestId() }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error || `The server answered HTTP ${response.status}.`);
-      if (body.status === "unchanged") text = "Already so: nothing changed.";
+      body = await send(fields);
       stayed = subject() === taken;
-      applyAction(target, body, stayed);
-      if (action === "restore" && !graph.byMemoryId.has(target)) text += " Reload the map to see it.";
     } catch (failure) {
       text = failure instanceof Error ? failure.message : String(failure);
       error = true;
       stayed = subject() === taken;
     }
     acting = false;
+    if (body && action !== "duplicate" && action !== "restore") { after(fields, body); return; }
+    if (body) {
+      text = body.status === "unchanged" ? "Already so: nothing changed." : DONE[action] || "Done.";
+      applyAction(target, body, stayed);
+      if (action === "restore" && !graph.byMemoryId.has(target)) text += " Reload the map to see it.";
+    }
     for (const id of [target, origin]) if (id) once.cache.delete(`/ui/api/item?id=${encodeURIComponent(id)}`);
     // applyAction may have moved the panel from a line to the memory that is left of it: the outcome goes with it.
     if (stayed) outcome = { of: subject(), text, error };
@@ -1058,8 +1191,9 @@ async function main() {
 
   // ---------- keys ----------
   window.addEventListener("keydown", (event) => {
-    const typing = event.target instanceof HTMLInputElement;
+    const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); search.hidden ? openSearch() : closeSearch(); return; }
+    if (event.key === "Escape" && editor.open && search.hidden) { editor.drop(); redrawPanel(); return; }
     if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
     lastInput = performance.now();
     const turn = (/** @type {number} */ dx, /** @type {number} */ dy) => { if (!camera.flat) { camera.drag(dx, dy); userMoved = true; } };
@@ -1254,7 +1388,7 @@ async function main() {
   // ---------- the loop ----------
   /** @type {import("./ink.js").View} */
   const view = { projected, fit: 1, lights: 1, zoom: 1, focus, hovered, hoveredEdge: hoveredLine, chosenEdge: line, isolate, focusMix, trail, pins,
-                 rings: sky.rings, inked, span: [0, W], shown, lit, hole: null };
+                 rings: sky.rings, inked, span: [0, W], shown, lit, hole: null, way: null };
   let then = performance.now(), turning = 0, spinning = 0, holeMix = 0;
   /** @param {number} now */
   function frame(now) {
@@ -1326,6 +1460,7 @@ async function main() {
     view.lights = clamp(Math.min(camera.frame.w, camera.frame.h) / FULL_LIGHTS_FRAME, 0.5, 1);
     view.focus = focus; view.hovered = hovered; view.hoveredEdge = hoveredLine; view.chosenEdge = line;
     view.isolate = isolate; view.focusMix = focusMix;
+    view.way = way && focus >= 0 ? way : null;
     view.span = [covered()[0], W - covered()[1]];
     // Beside a memory in focus the other galaxies step back and its own stays lit; beside a project shown alone
     // the others all but go.

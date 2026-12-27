@@ -6,7 +6,9 @@
  *
  * A memory in focus holds its lines in brass: each leaves it heavy and arrives
  * light, all bowed the same way round. A memory under the pointer shows its
- * lines thin, in starlight, for as long as the pointer stays.
+ * lines thin, in starlight, for as long as the pointer stays. A memory with a
+ * way (what led to it, what came of it) has the way in brass instead, stroke by
+ * stroke from the earlier to the later, and its other lines go back to starlight.
  *
  * Names are lettered as on a chart: a project in a serif, by the disc of its
  * galaxy; everything smaller in a sans beside its light. They are placed
@@ -43,10 +45,11 @@ const SINGLE_NAMES = 28;
  *   chosenEdge: number, isolate: number | null, focusMix: number, trail: number[], pins: Set<number>,
  *   rings: Map<number, import("./sky.js").Ring>, inked: number[], span: [number, number],
  *   hole: {x: number, y: number, r: number, count: number, shows: number} | null,
+ *   way: {stops: number[], strokes: {from: number, to: number, faint: boolean}[]} | null,
  *   shown: (i: number) => boolean, lit: (i: number) => boolean,
  * }} View what the page shows this frame; fit is the pixels per world unit when everything fits, lights the scale of
  *   every light, rings the discs the sky drew, inked the edges of the focus drawn here in brass, span the stretch of
- *   the window the panels leave free, from its left to its right
+ *   the window the panels leave free, from its left to its right, way the steps by which the memory in focus came to be
  */
 
 /** @param {string} text @param {number} max */
@@ -133,12 +136,13 @@ export class Ink {
         const ox = sx(o), oy = sy(o), [bx, by] = bowPoint(fx, fy, ox, oy, LINK_BOW);
         const trace = () => { ctx.beginPath(); ctx.moveTo(fx, fy); ctx.quadraticCurveTo(bx, by, ox, oy); ctx.stroke(); };
         const along = ctx.createLinearGradient(fx, fy, ox, oy);
-        along.addColorStop(0, `rgba(${GOLD}, 0.95)`);
-        along.addColorStop(1, `rgba(${GOLD}, 0.34)`);
+        along.addColorStop(0, view.way ? `rgba(${INK}, 0.3)` : `rgba(${GOLD}, 0.95)`);
+        along.addColorStop(1, view.way ? `rgba(${INK}, 0.14)` : `rgba(${GOLD}, 0.34)`);
         ctx.strokeStyle = along;
         ctx.lineWidth = 1.1;
         ctx.setLineDash(e.k === EDGE.similar ? [4, 4] : []);
         trace();
+        if (view.way) continue;
         const leaving = ctx.createLinearGradient(fx, fy, ox, oy);
         leaving.addColorStop(0, `rgba(${GOLD}, 0.9)`);
         leaving.addColorStop(0.32, `rgba(${GOLD}, 0)`);
@@ -146,6 +150,24 @@ export class Ink {
         ctx.lineWidth = 2.6;
         ctx.setLineDash([]);
         trace();
+      }
+      ctx.restore();
+    }
+
+    // the way of the memory in focus: brass, each stroke from what came first to what came of it
+    if (view.way) {
+      ctx.save();
+      ctx.lineCap = "round";
+      for (const { from, to, faint } of view.way.strokes) {
+        if (!view.shown(from) || !view.shown(to) || p[from * 3 + 2] === 0 || p[to * 3 + 2] === 0) continue;
+        const [bx, by] = bowPoint(sx(from), sy(from), sx(to), sy(to), LINK_BOW);
+        ctx.strokeStyle = `rgba(${GOLD}, ${faint ? 0.72 : 0.92})`;
+        ctx.lineWidth = faint ? 1.2 : 1.8;
+        ctx.setLineDash(faint ? [5, 4] : []);
+        ctx.beginPath();
+        ctx.moveTo(sx(from), sy(from));
+        ctx.quadraticCurveTo(bx, by, sx(to), sy(to));
+        ctx.stroke();
       }
       ctx.restore();
     }
@@ -185,6 +207,7 @@ export class Ink {
       ring(view.focus, `rgba(${GOLD}, ${(0.78 + 0.18 * Math.sin(time * 2.2)).toFixed(3)})`, 2);
       ring(view.focus, `rgba(${GOLD}, 0.2)`, 7);
     }
+    if (view.way) for (const i of view.way.stops) if (i !== view.focus) ring(i, `rgba(${GOLD}, 0.55)`, -2);
     if (view.hovered >= 0 && view.hovered !== view.focus) ring(view.hovered, `rgba(${INK}, 0.55)`, 0);
     for (const index of [view.chosenEdge, view.hoveredEdge]) {
       if (index < 0) continue;
@@ -249,9 +272,14 @@ export class Ink {
 
     if (held && p[view.focus * 3 + 2] > 0) {
       name(view.focus, cut(graph.title(view.focus), 44), `600 13px ${SANS}`, `rgb(${INK})`, { force: true, plate: 0.8 });
+      // The steps of its way first; what no longer holds, more faintly.
+      for (const i of view.way ? view.way.stops : []) {
+        if (i === view.focus || !view.shown(i) || !seen(i)) continue;
+        name(i, cut(graph.title(i), 38), `12px ${SANS}`, `rgba(${INK}, ${graph.stale[i] || graph.replaced[i] ? 0.55 : 0.95})`, { plate: 0.72 });
+      }
       // The neighbours a reader most likely came for: the latest first, the routine ones last.
       // A sun among them is named as the projects are, further down.
-      const around = graph.neighbours(view.focus).map((link) => link.o).filter((i) => view.shown(i) && seen(i) && nodes[i].k !== "project")
+      const around = graph.neighbours(view.focus).map((link) => link.o).filter((i) => view.shown(i) && seen(i) && nodes[i].k !== "project" && !view.way?.stops.includes(i))
         .sort((a, b) => Number(graph.routine(a)) - Number(graph.routine(b)) || (nodes[b].t || 0) - (nodes[a].t || 0));
       let written = 0;
       for (const i of around) {

@@ -94,7 +94,7 @@ const mix = (c, d, t) => /** @type {[number, number, number]} */ (c.map((v, k) =
 
 /**
  * @typedef {{id: string, k: string, l: string, p: number | null, t: number | null, u: number | null,
- *   c?: string, a?: string, pi?: number, st?: number, o?: number}} Node o marks a task still open
+ *   c?: string, a?: string, pi?: number, st?: number, rp?: number, o?: number}} Node o marks a task still open
  * @typedef {{s: number, t: number, k: number, w: number, dup: number}} Edge
  * @typedef {{o: number, e: number, k: number, out: boolean}} Link one end's view of an edge: the other node, the edge, its kind, and whether this node is its source
  */
@@ -141,11 +141,13 @@ export class Graph {
     this.parent = new Int32Array(n).fill(-1);
     for (const e of this.edges) if (e.k !== EDGE.link && this.parent[e.s] < 0) this.parent[e.s] = e.t;
 
-    // What the operator marked: pinned to the brief, stale, or hidden as a copy since the map loaded.
+    // What the operator marked: pinned to the brief, stale, or hidden as a copy since the map loaded; and what a newer
+    // record has replaced, which stays in its galaxy, greyer.
     this.pinned = new Uint8Array(n);
     this.stale = new Uint8Array(n);
     this.gone = new Uint8Array(n);
-    nodes.forEach((node, i) => { this.pinned[i] = node.pi ? 1 : 0; this.stale[i] = node.st ? 1 : 0; });
+    this.replaced = new Uint8Array(n);
+    nodes.forEach((node, i) => { this.pinned[i] = node.pi ? 1 : 0; this.stale[i] = node.st ? 1 : 0; this.replaced[i] = node.rp ? 1 : 0; });
 
     // How young each memory is among those of its project: 0 the oldest, 1 the newest.
     this.youth = new Float32Array(n).fill(0.5);
@@ -251,7 +253,7 @@ export class Graph {
     return this.nodes[i].k === "event" && ROUTINE_CATEGORIES.has(this.nodes[i].c || "");
   }
 
-  /** A node's colour and size; a stale memory is greyer and smaller. @param {number} i */
+  /** A node's colour and size; a memory that no longer holds is greyer and smaller. @param {number} i */
   paint(i) {
     const node = this.nodes[i];
     // The light of its age, a little its own (no two stars are one colour), and over it a tone of its project.
@@ -259,14 +261,15 @@ export class Graph {
     const light = mix(OLD_LIGHT, YOUNG_LIGHT, clamp(this.youth[i] * 0.85 + (this.seed[i] - 0.5) * 0.5, 0, 1));
     let c = mix(node.k === "project" ? OLD_LIGHT : light, hue, TONE[node.k] ?? 0.3);
     if (node.k === "fact") c = mix(hue, rgb(BRASS), 0.8);
-    if (this.stale[i]) c = mix(c, STALE_GREY, 0.6);
+    const past = this.stale[i] || this.replaced[i];
+    if (past) c = mix(c, STALE_GREY, 0.6);
     this.color.set(c, i * 3);
     const d = this.degree[i];
     this.size[i] = (node.k === "project" ? clamp(6 + Math.sqrt(d) * 0.32, 6, 15)
       : node.k === "task" ? clamp(1.9 + Math.sqrt(d) * 0.22, 1.9, 3.6)
       : node.k === "fact" ? 2.6
       : node.k === "note" ? 1.35
-      : BIG_CATEGORIES.has(node.c || "") ? 1.9 : 1.5) * (this.stale[i] ? 0.8 : 1);
+      : BIG_CATEGORIES.has(node.c || "") ? 1.9 : 1.5) * (past ? 0.8 : 1);
   }
 
   /**

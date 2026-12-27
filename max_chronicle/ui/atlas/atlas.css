@@ -130,9 +130,54 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 .panel .why { margin-top: 10px; padding: 9px 12px; border-left: 1px solid var(--line-strong); color: var(--ink-soft); font-size: 13px; white-space: pre-wrap; }
 .panel .open-plain { display: inline-block; margin-top: 14px; color: var(--muted); font-size: 12px; text-decoration: none; }
 .panel .open-plain:hover { color: var(--ink); }
+.panel .said { margin-top: 14px; }
+.panel h3 + .said, .panel section + .said { margin-top: 0; }
+.panel section:empty + .said { margin-top: 14px; }
+/* the way a decision came, oldest first: a thread of brass with a bead for each step */
+.way { list-style: none; margin: 0; padding: 0; }
+.way li { position: relative; padding-left: 24px; }
+.way li::before { content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 1px; background: rgba(216, 184, 114, 0.45); }
+.way li:first-child::before { top: 14px; }
+.way li:last-child::before { bottom: auto; height: 14px; }
+.way li:only-child::before { display: none; }
+.way .step { display: block; width: 100%; padding: 6px 8px; margin: 0 -8px; border: 0; border-radius: 7px; background: none; text-align: left; font-size: 13px; line-height: 1.4; color: var(--ink-soft); }
+.way button.step { cursor: pointer; transition: background 0.2s, color 0.2s; }
+.way button.step:hover { background: var(--wash); color: var(--ink); }
+.way .step::before { content: ""; position: absolute; left: 3px; top: 12px; width: 7px; height: 7px; border-radius: 50%; background: var(--ink); }
+.way .tie { display: block; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.way .tie em { font-style: normal; color: var(--brass); }
+.way .what { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.way .fold .more { margin: 0; padding: 4px 0; }
+.way .here .step { background: var(--wash); color: var(--ink); font-weight: 600; cursor: default; }
+.way .here .tie { font-weight: 400; }
+.way .here .step::before { background: var(--brass); box-shadow: 0 0 0 4px rgba(216, 184, 114, 0.22); }
+.way .past .what { color: var(--muted); text-decoration: line-through; }
+.way .past .step::before { background: var(--panel-solid); border: 1px solid var(--muted); }
+.holds { display: flex; gap: 10px; align-items: baseline; margin-top: 12px; padding: 9px 12px; border-radius: 8px; background: var(--wash); font-size: 13px; }
+.holds code { padding: 0; background: none; color: var(--ink-soft); }
+/* the actions, always at the foot of the panel, and the forms that take their place */
+.panel-foot { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line); }
+.panel-foot:empty { display: none; }
+.panel-foot .act { min-height: 34px; padding: 0 12px; border-color: var(--line-strong); font-size: 13px; }
+.panel-foot .first { color: var(--ink); border-color: rgba(216, 184, 114, 0.55); }
+.act.go, .act.go:hover { background: var(--brass); border-color: var(--brass); color: #171107; font-weight: 600; }
+.act.go:hover { background: #e6c988; }
+.field { display: block; margin-top: 14px; font-size: 12px; color: var(--muted); }
+.field input, .field textarea { display: block; width: 100%; margin-top: 5px; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--line-strong); background: rgba(0, 0, 0, 0.35); color: var(--ink); font: 13.5px/1.5 var(--sans); user-select: text; }
+.field textarea { resize: vertical; min-height: 96px; }
+.form-note { margin: 14px 0 0; font-size: 12px; color: var(--muted); }
+.found { list-style: none; margin: 10px 0 0; padding: 0; }
+.found li { padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-soft); }
+.found .actions { display: flex; gap: 6px; margin-top: 7px; }
+.badge.goto { background: none; cursor: pointer; font-family: inherit; }
+button.badge.goto:hover { color: var(--ink); background: var(--wash); }
+.toast { position: fixed; left: 16px; bottom: 144px; z-index: 7; display: flex; align-items: center; gap: 14px; max-width: calc(100vw - 32px); padding: 8px 9px 8px 14px; border-radius: 10px; font-size: 13px; color: var(--ink-soft); animation: rise 0.3s var(--ease); }
+.toast button { min-height: 32px; padding: 0 12px; border: 0; border-radius: 7px; background: var(--wash); color: var(--brass); cursor: pointer; }
 /* what the operator marked, and the light actions */
 .curate { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .curate .marks, .curate .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.curate .marks:empty { display: none; }
+.curate:not(:has(.badge, .act, p)) { display: none; }
 .badge { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 5px; border: 1px solid var(--line-strong); font-size: 11px; color: var(--ink-soft); }
 .badge.pin { color: var(--brass); border-color: rgba(216, 184, 114, 0.4); }
 .badge.stale { color: var(--muted); }

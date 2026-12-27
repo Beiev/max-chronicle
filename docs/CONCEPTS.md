@@ -136,7 +136,8 @@ guesses no others: what is merely similar is not linked.
 
 `get_memory(ids)` shows a record's direct links; `trace="why"` follows them back to
 the reasons and `trace="effect"` forward to what came of it. If a replacement was a
-mistake, mark it stale in the Atlas: what it replaced holds again.
+mistake, mark it stale in the Atlas: what it replaced holds again. The operator can
+also draw a link there between two records that stand already, and take it back.
 
 
 ## One name per project, domain and agent
