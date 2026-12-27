@@ -111,7 +111,7 @@ def test_a_corrected_checkpoint_keeps_the_task_where_it_stood(loaded_manifest) -
 
 
 @pytest.mark.parametrize(("fields", "error"), [
-    ({"text": "  "}, ValueError), ({"text": 7}, ValueError), ({"text": "x" * 8001}, ValueError),
+    ({"text": "  "}, ValueError), ({"text": 7}, ValueError), ({"text": "x" * (edits.TEXT_CHARS + 1)}, ValueError),
     ({"text": "x", "why": "y" * 2001}, ValueError), ({"text": "x", "target": "note:abc"}, ValueError),
     ({"text": "x", "target": "event:nothing"}, LookupError),
 ])

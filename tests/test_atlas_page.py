@@ -1122,6 +1122,12 @@ def test_a_correction_is_sent_whole_and_the_page_comes_back_on_it(run) -> None:
         page.press(page.el("panel-foot"), "Correct");
         const [text, value, why] = fields(page);
         const filled = [text.value, value.value, why.value];
+        text.value = "Keep seven copies";
+        page.replies.correct = { refused: 409, error: "later" };
+        page.press(page.el("panel-foot"), "Save");
+        await page.settle();
+        const untouched = sent(page).pop();
+        page.fetches.length = 0;
         text.value = "Keep 9 copies"; value.value = "9"; why.value = "A week was short";
         // The server refuses: what was typed stays, with what was wrong.
         page.replies.correct = { refused: 409, error: "replaced already" };
@@ -1138,7 +1144,7 @@ def test_a_correction_is_sent_whole_and_the_page_comes_back_on_it(run) -> None:
         again.replies.withdraw = { status: "done", record: "event:0-20" };
         again.el("toast-undo").fire("click");
         await again.settle();
-        console.log(JSON.stringify({ replaced, whole, filled, refused, sent: sent(page), reloads: page.reloads, hash: page.location.hash, toast,
+        console.log(JSON.stringify({ replaced, whole, filled, untouched, refused, sent: sent(page), reloads: page.reloads, hash: page.location.hash, toast,
           undone: sent(again), after: JSON.parse(again.session.get("chronicle.atlas.toast")), errors: [...page.errors, ...again.errors].map(String) }));
         process.exit(0);
     """)
@@ -1146,6 +1152,8 @@ def test_a_correction_is_sent_whole_and_the_page_comes_back_on_it(run) -> None:
     assert out["errors"] == []
     assert out["whole"] == "Correct No longer holds Link Pin" and out["replaced"] == "Link Pin"  # only what holds is corrected
     assert out["filled"] == ["Keep 7 copies", "7", ""]
+    # A value nobody touched is not sent: the server keeps the one it holds.
+    assert out["untouched"] == {"action": "correct", "target": "event:0-20", "text": "Keep seven copies", "why": ""}
     assert "replaced already" in out["refused"]["said"] and out["refused"]["reloads"] == 0
     assert out["refused"]["typed"] == ["Keep 9 copies", "9", "A week was short"]
     asked = {"action": "correct", "target": "event:0-20", "text": "Keep 9 copies", "why": "A week was short", "value": "9"}

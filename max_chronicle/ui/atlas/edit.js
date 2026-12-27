@@ -104,7 +104,8 @@ export class Editor {
                item.holds ? [textBox, valueBox, whyBox] : [textBox, whyBox],
                "Saved as a new record signed by you. This one stays in the history and points to yours. Agents get yours first.",
                "Save", () => ({ action: "correct", target: this.graph.memoryId(i), text: text.value, why: why.value,
-                                value: item.holds ? value.value : undefined }));
+                                // Untouched it is not sent: what is shown here had its secrets taken out.
+                                value: item.holds && value.value !== item.holds.value ? value.value : undefined }));
     text.focus();
     text.setSelectionRange(0, 0);
     text.scrollTop = 0;

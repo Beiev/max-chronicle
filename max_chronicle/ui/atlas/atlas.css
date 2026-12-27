@@ -171,7 +171,7 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 .found .actions { display: flex; gap: 6px; margin-top: 7px; }
 .badge.goto { background: none; cursor: pointer; font-family: inherit; }
 button.badge.goto:hover { color: var(--ink); background: var(--wash); }
-.toast { position: fixed; left: 16px; bottom: 144px; z-index: 7; display: flex; align-items: center; gap: 14px; max-width: calc(100vw - 32px); padding: 8px 9px 8px 14px; border-radius: 10px; font-size: 13px; color: var(--ink-soft); animation: rise 0.3s var(--ease); }
+.toast { position: fixed; left: 236px; bottom: 144px; z-index: 7; display: flex; align-items: center; gap: 14px; max-width: calc(100vw - 32px); padding: 8px 9px 8px 14px; border-radius: 10px; font-size: 13px; color: var(--ink-soft); animation: rise 0.3s var(--ease); }
 .toast button { min-height: 32px; padding: 0 12px; border: 0; border-radius: 7px; background: var(--wash); color: var(--brass); cursor: pointer; }
 /* what the operator marked, and the light actions */
 .curate { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -284,6 +284,7 @@ button.badge.goto:hover { color: var(--ink); background: var(--wash); }
   .search-btn span { display: none; }
   .search-btn { gap: 0; padding: 0 8px; }
   .panel { bottom: 140px; top: auto; height: 55vh; }
+  .toast { left: 16px; top: 132px; bottom: auto; }
   .date-big { font-size: 28px; }
 }
 @media (prefers-reduced-motion: reduce) {

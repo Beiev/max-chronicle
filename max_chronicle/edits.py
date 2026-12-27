@@ -21,7 +21,7 @@ from .curation import OPERATOR, SOURCE_KIND, operator_config, parse_target
 from .store import open_connection, set_event_memory_guard, utc_now
 
 WRITTEN_BY = "max_chronicle.atlas.action"
-TEXT_CHARS = 8000
+TEXT_CHARS = 20_000  # the longest record written so far is about 15,000
 WHY_CHARS = 2000
 VALUE_CHARS = 4000  # as FactInput takes it
 GUARD_SOURCE = "operator_withdrawn"
