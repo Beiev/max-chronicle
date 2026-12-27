@@ -118,13 +118,15 @@ def marked_text(task: dict[str, Any], marker: str = DEFAULT_MARKER) -> str | Non
     """A task's title and notes without the marker; None when it does not carry the marker.
 
     The marker counts anywhere in either, in any letter case, as a word of its
-    own: an assistant that rephrases a request may move it.
+    own: an assistant that rephrases a request may move it. It is taken off the
+    ends of a part only; inside a sentence it is part of what was written.
     """
-    pattern = re.compile(rf"(?<!\w){re.escape(marker)}(?!\w)[:,]?", re.IGNORECASE)
+    word = rf"(?<!\w){re.escape(marker)}(?!\w)"
     parts = [str(task.get("title") or ""), str(task.get("notes") or "")]
-    if not any(pattern.search(part) for part in parts):
+    if not any(re.search(word, part, re.IGNORECASE) for part in parts):
         return None
-    return "\n".join(part for part in (pattern.sub("", part).strip() for part in parts) if part)
+    ends = re.compile(rf"\A\s*(?:{word}[:,.]?\s*)+|(?:{word}[:,.]?\s*)+\Z", re.IGNORECASE)
+    return "\n".join(part for part in (ends.sub("", part).strip() for part in parts) if part)
 
 
 def pull_tasks(api: GoogleApi, inbox: ChatInbox, *, marker: str = DEFAULT_MARKER,

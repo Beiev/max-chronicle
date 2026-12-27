@@ -69,7 +69,7 @@ Google Tasks and reads Google Docs:
 
 - `pull_tasks` stores every open task marked `#mem` in the quarantine, then
   completes it. If completing fails, the next pull does it; nothing is stored
-  twice.
+  twice. The marker may stand first, last or in the notes: assistants move it.
 - `publish_profile` creates one Google Doc and afterwards replaces its whole
   content when the approved lines changed. An edit made by hand is lost at the
   next change. With the document deleted or in the trash, it stops with an error.

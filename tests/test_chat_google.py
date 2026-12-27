@@ -137,7 +137,12 @@ def _approve(profile: ChatProfile, text: str, **given) -> dict:
     ({"title": "#MEM: test"}, "test"),
     ({"title": "Remember the test #mem"}, "Remember the test"),
     ({"title": "The car", "notes": "#mem a hatchback"}, "The car\na hatchback"),
+    # As an assistant really filed one: the marker last, and a note that names the rule.
+    ({"title": "Started on the garden #mem", "notes": "Filed under the #mem rule (2026-05-01)."},
+     "Started on the garden\nFiled under the #mem rule (2026-05-01)."),
+    ({"title": "Remember the test: #mem.", "notes": "#mem"}, "Remember the test:"),
     ({"title": "#mem"}, ""),
+    ({"title": " #mem #mem "}, ""),
     ({"title": "Buy bread"}, None),
     ({"title": "#memory card"}, None),
     ({}, None),
