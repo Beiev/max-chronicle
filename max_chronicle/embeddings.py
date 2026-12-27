@@ -31,6 +31,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from .ranking import CONFIDENT_EVIDENCE
+
 _LOGGER = logging.getLogger("max_chronicle.embeddings")
 
 # ---------------------------------------------------------------------------
@@ -78,8 +80,9 @@ class EmbeddingProfile:
     # Cosine floor for a candidate found by the vector channel alone. Similarity
     # scales differ by model, so each profile carries its own.
     min_similarity: float = 0.65
-    # Cosine at which a vector match is confident evidence (FR-2), or None when
-    # this model's similarity does not tell relevant from unrelated text.
+    # From here on a hit is a confident match (FR-2): its cosine plus the share of
+    # the query's words it holds (``ranking``). None when this model's similarity
+    # does not tell relevant from unrelated text: then only words count.
     confident_similarity: float | None = None
 
 
@@ -90,15 +93,14 @@ _QWEN3_QUERY = (
 )
 # Floors were measured with `chronicle eval` on 64 real questions (54 answerable,
 # 10 that memory cannot answer). qwen3-embedding:0.6b: ranking peaks at a 0.45-0.50
-# floor; 0.60 flags 8 of 10 unanswerable questions and 15 of 54 answerable ones
-# as unconfident. nomic-embed-text: its top similarity does not separate the two
-# groups at all (AUC 0.50), so only a lexical match makes it confident.
+# floor. nomic-embed-text: its top similarity does not separate the two groups at
+# all (AUC 0.50), so only the words make a match confident.
 PROFILES = {
     profile.model: profile
     for profile in (
         # Multilingual (Russian, Ukrainian, English), 32K context, 1024 dimensions.
         EmbeddingProfile(key="qwen3-embedding:0.6b", model="qwen3-embedding:0.6b", query_prefix=_QWEN3_QUERY,
-                         min_similarity=0.5, confident_similarity=0.6),
+                         min_similarity=0.5, confident_similarity=CONFIDENT_EVIDENCE),
         # Not yet measured: calibrate both floors with `chronicle eval` before relying on it.
         EmbeddingProfile(key="qwen3-embedding:4b", model="qwen3-embedding:4b", query_prefix=_QWEN3_QUERY,
                          min_similarity=0.5),

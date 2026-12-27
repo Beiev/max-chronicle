@@ -5,8 +5,9 @@ from __future__ import annotations
 import pytest
 from starlette.testclient import TestClient
 
-from max_chronicle import service, viewer
+from max_chronicle import curation, service, viewer
 from max_chronicle.mcp_server import build_server
+from max_chronicle.store import config_from_manifest, open_connection
 
 BASE = "http://127.0.0.1:8093"
 
@@ -139,3 +140,23 @@ def test_a_quarantined_checkpoint_and_fact_stay_off_the_task_and_fact_pages(clie
 
     assert "Visible goal" in pages[2]
     assert not any(secret in page for page in pages for secret in ("Hiddengoal", "Hiddenstep", "Hiddenvalue"))
+
+
+def test_a_project_page_tells_work_from_what_sleeps_or_is_done(client, loaded_manifest) -> None:
+    for task, status in (("ship", "active"), ("wait", "blocked"), ("done", "completed")):
+        _record(loaded_manifest, f"Handoff {task}", project="alpha", task_id=task,
+                checkpoint={"goal": f"Goal of {task}", "status": status, "next_steps": []})
+    _record(loaded_manifest, "Handoff old", project="alpha", task_id="old", checkpoint={"goal": "Goal of old"})
+    fact = _record(loaded_manifest, "Old target", project="alpha", fact={"slot": "target", "value": "pod", "kind": "decision"})
+    config = config_from_manifest(loaded_manifest)
+    with open_connection(config) as connection, connection:
+        connection.execute("UPDATE event_observations SET recorded_at_utc = '2026-01-01T00:00:00Z' WHERE task_id = 'old'")
+    curation.apply_action(loaded_manifest, action="stale", target=f"event:{fact['id']}")
+
+    page = client.get("/ui/project/alpha").text
+
+    work, _, rest = page.partition("<details>")
+    assert "Goal of ship" in work and "Goal of wait" in work and "blocked" in work
+    assert "Goal of done" not in work and "Goal of old" not in work
+    assert "Asleep: 1" in page and "Closed: 1" in page and "Goal of old" in rest and "Goal of done" in rest
+    assert "<span class=pill>stale</span>" in rest

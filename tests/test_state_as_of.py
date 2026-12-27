@@ -150,7 +150,7 @@ def test_a_later_confirmation_leaves_what_an_import_made_known(loaded_manifest, 
 
 def test_a_legacy_import_leaves_the_current_handoff(loaded_manifest, monkeypatch) -> None:
     from max_chronicle import bootstrap
-    from max_chronicle.memory import task_context
+    from max_chronicle.memory import open_tasks, task_context
 
     _record(loaded_manifest, "Current handoff", "2026-09-10T11:00:00Z", "2026-09-10T11:00:00Z", project="atlas",
             task_id="ship", checkpoint={"goal": "Deploy v2", "next_steps": ["Watch v2 errors"]})
@@ -165,8 +165,8 @@ def test_a_legacy_import_leaves_the_current_handoff(loaded_manifest, monkeypatch
 
     context = task_context(loaded_manifest, domain=None, project="atlas", task_id="ship")
     assert context["checkpoint"]["checkpoint"]["goal"] == "Deploy v2"
-    assert [task["goal"] for task in task_context(loaded_manifest, domain=None, project="atlas",
-                                                  task_id=None)["open_tasks"]] == ["Deploy v2"]
+    with open_connection(config) as connection:
+        assert [task["goal"] for task in open_tasks(connection, config.identities, project="atlas", now=T)] == ["Deploy v2"]
 
 
 def test_the_cli_prints_the_facts_current_then(chronicle_sandbox, loaded_manifest, monkeypatch, capsys) -> None:

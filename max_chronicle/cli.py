@@ -12,6 +12,7 @@ from typing import Any, Iterator
 from zoneinfo import ZoneInfo
 
 from . import atlas
+from .agent_surface import match_line
 from .automation import JOB_NAMES
 from .bootstrap import bootstrap_legacy
 from .brief import BRIEF_DEFAULT_CHARS, build_brief
@@ -33,6 +34,7 @@ from .config import (
 )
 from .db import MigrationError, connect, database_summary, ensure_schema, read_schema_state, revert_migration
 from .evals import build_report, check_thresholds, format_report, load_golden, run_eval
+from .lexical import query_terms
 from .native_automation import (
     doctor_launchd,
     install_git_hooks,
@@ -806,7 +808,7 @@ def cmd_query_memory(args: argparse.Namespace) -> int:
         print("No results.")
         return 0
     for note in notes:
-        print(f"- note | {note.get('project') or 'global'} | {note['heading']} | rrf={note['rrf_score']}")
+        print(f"- note | {note.get('project') or 'global'} | {note['heading']} | score={note['score']:.2f}")
         print(f"  {note['text']}")
         print(f"  [{note['path']}, id {note['document_id']}]")
     for hit in results:
@@ -814,19 +816,10 @@ def cmd_query_memory(args: argparse.Namespace) -> int:
         category = hit.get("category") or "n/a"
         print(
             f"- {hit.get('occurred_at_local') or hit.get('occurred_at_utc')} "
-            f"| {category} | {project} | rrf={hit.get('rrf_score')}"
+            f"| {category} | {project} | score={hit['score']:.2f}"
         )
         print(f"  {hit.get('text') or ''}")
-        channels_detail = hit.get("channels") or {}
-        parts = []
-        if channels_detail.get("fts_rank") is not None:
-            parts.append(f"fts_rank={channels_detail['fts_rank']}")
-        if channels_detail.get("vector_similarity") is not None:
-            parts.append(f"vec_sim={channels_detail['vector_similarity']}")
-        if channels_detail.get("recency_rank") is not None:
-            parts.append(f"recency_rank={channels_detail['recency_rank']}")
-        if parts:
-            print(f"  [{', '.join(parts)}]")
+        print(f"  [{match_line(hit['channels'], len(query_terms(payload['query'])))}]")
     return 0
 
 
@@ -1241,7 +1234,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_query_memory = sub.add_parser(
         "query-memory",
-        help="Hybrid recall: RRF-fused FTS + vector + temporal search over Chronicle events",
+        help="Recall: events and notes by the words and by the meaning, best first",
     )
     p_query_memory.add_argument("query", help="Natural-language search string")
     p_query_memory.add_argument("--domain", default=None, help="Optional Chronicle domain filter")

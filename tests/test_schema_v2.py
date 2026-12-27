@@ -197,14 +197,14 @@ def test_revert_16_returns_the_schema_and_data_v023_reads(chronicle_sandbox, loa
     with connect(config.db_path) as connection:
         before = {table: [dict(row) for row in connection.execute(f"SELECT * FROM {table}")]
                   for table in ("events", "event_observations", "facts")}
-    archive = prepare_database(config, allow_upgrade=True).backup_path  # 0016, 0017 and 0018
+    archive = prepare_database(config, allow_upgrade=True).backup_path  # 0016 to 0019
     # Written by this code on the new schema, then quarantined: the way back must keep both.
     new = service.record_event(loaded_manifest, {
         "agent": "agent-a", "domain": "global", "project": "atlas", "task_id": "launch", "category": "decision",
         "text": "Atlas launches on Friday", "fact": {"slot": "launch.day", "value": "friday", "kind": "decision"}})
     service.guard_event(loaded_manifest, event_id=new["id"], verdict="local_only", reason="test", apply=True)
 
-    for revert in (["18", "--archive", str(archive)], ["17", "--archive", str(archive)], ["16"]):  # newest first
+    for revert in (["19"], ["18", "--archive", str(archive)], ["17", "--archive", str(archive)], ["16"]):  # newest first
         monkeypatch.setattr(sys, "argv", ["chronicle", "--manifest", str(chronicle_sandbox.manifest_path),
                                           "migrate", "--revert", *revert])
         assert cli.main() == 0
@@ -245,7 +245,7 @@ def test_revert_16_returns_the_schema_and_data_v023_reads(chronicle_sandbox, loa
     assert found == 1
 
     # And up again: the cycle repeats.
-    assert [item.version for item in prepare_database(config, allow_upgrade=True).applied] == [16, 17, 18]
+    assert [item.version for item in prepare_database(config, allow_upgrade=True).applied] == [16, 17, 18, 19]
     assert fetch_event(config, event_id=new["id"])["visibility"] == "raw_only"
 
 

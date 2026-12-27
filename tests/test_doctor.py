@@ -12,6 +12,7 @@ from urllib.error import URLError
 
 from max_chronicle import doctor, service
 from max_chronicle.automation import load_automation_config
+from max_chronicle.server_address import server_url, write_address
 from max_chronicle.store import config_from_manifest, open_connection
 
 NOBODY = "http://127.0.0.1:9"  # discard port: nothing answers
@@ -129,14 +130,27 @@ def test_doctor_json_keeps_its_status_and_adds_the_runtime(chronicle_sandbox, lo
 def test_the_server_address_follows_the_server_s_own_variables(monkeypatch) -> None:
     for name in ("CHRONICLE_SERVER_URL", "MCP_HOST", "MCP_PORT"):
         monkeypatch.delenv(name, raising=False)
-    assert doctor.default_server_url() == "http://127.0.0.1:8000"
+    assert server_url(None)[0] == "http://127.0.0.1:8000"
     monkeypatch.setenv("MCP_HOST", "0.0.0.0")
     monkeypatch.setenv("MCP_PORT", "9000")
-    assert doctor.default_server_url() == "http://127.0.0.1:9000"
+    assert server_url(None)[0] == "http://127.0.0.1:9000"
     monkeypatch.setenv("MCP_HOST", "::1")
-    assert doctor.default_server_url() == "http://[::1]:9000"
+    assert server_url(None)[0] == "http://[::1]:9000"
     monkeypatch.setenv("CHRONICLE_SERVER_URL", "http://127.0.0.1:7777/")
-    assert doctor.default_server_url() == "http://127.0.0.1:7777"
+    assert server_url(None)[0] == "http://127.0.0.1:7777"
+
+
+def test_doctor_asks_the_server_where_it_said_it_is(loaded_manifest, chronicle_sandbox, monkeypatch) -> None:
+    for name in ("CHRONICLE_SERVER_URL", "MCP_HOST", "MCP_PORT"):
+        monkeypatch.delenv(name, raising=False)
+    asked = []
+    monkeypatch.setattr(doctor, "server_status", lambda url: asked.append(url) or {"url": url, "answering": True})
+    automation = load_automation_config(chronicle_sandbox.automation_path)
+    write_address(config_from_manifest(loaded_manifest).status_root, "http://127.0.0.1:8093", version="1")
+
+    doctor.runtime_component(loaded_manifest, automation)
+
+    assert asked == ["http://127.0.0.1:8093"]
 
 
 def _answer(monkeypatch, *, status: int, body: bytes) -> None:

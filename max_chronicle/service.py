@@ -1598,7 +1598,7 @@ def build_startup_bundle(
         recall = query_memory(manifest, query=focus, domain=domain_id, project=project,
                               task_id=task_id, limit=limit, include_notes=False, wait_for_backend=not capture)
         recall_status = {key: recall[key] for key in (
-            "degraded", "channel_errors", "vector_coverage", "relaxed", "no_confident_match", "hint",
+            "degraded", "channel_errors", "vector_coverage", "no_confident_match", "hint",
         ) if key in recall}
         recent_events = [event for hit in recall["results"]
                          if (event := fetch_event(config, event_id=hit["event_id"])) is not None]
@@ -2942,10 +2942,6 @@ def entity_resolution_report_service(
     stats["feature_enabled"] = feature_enabled(ENV_FEATURE_ENTITY_ALIASES)
     return stats
 
-
-# ---------------------------------------------------------------------------
-# Hybrid recall — query_memory (RRF-fused FTS + vector + temporal)
-# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # Embed backfill

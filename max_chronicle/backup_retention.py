@@ -30,6 +30,14 @@ MANIFEST_NAME = "backup-manifest.json"
 _STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z)(?:-[0-9a-f]{8})?$")
 
 
+def _switch(raw: dict[str, Any], name: str, default: bool) -> bool:
+    """A TOML boolean. ``prune = "false"`` is a non-empty string, which would turn removal on."""
+    value = raw.get(name, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"backup retention {name} must be true or false, without quotes, not {value!r}")
+    return value
+
+
 @dataclass(frozen=True)
 class RetentionPolicy:
     daily: int = 14
@@ -44,7 +52,7 @@ class RetentionPolicy:
             daily=int(raw.get("daily", cls.daily)),
             weekly=int(raw.get("weekly", cls.weekly)),
             monthly=int(raw.get("monthly", cls.monthly)),
-            prune=bool(raw.get("prune", cls.prune)),
+            prune=_switch(raw, "prune", cls.prune),
         )
         if min(policy.daily, policy.weekly, policy.monthly) < 0:
             raise ValueError("backup retention counts must not be negative")

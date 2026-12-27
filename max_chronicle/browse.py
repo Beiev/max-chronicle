@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
-import textwrap
 from typing import Any
 
 try:
@@ -50,15 +49,10 @@ def _date_prefix(timestamp: str | None) -> str:
 
 
 def _fmt_channels(channels: dict[str, Any]) -> str:
-    """Build a compact channel annotation like 'fts/vec/rec'."""
-    parts = []
-    if channels.get("fts_rank") is not None:
-        parts.append("fts")
-    if channels.get("vector_similarity") is not None:
-        parts.append("vec")
-    if channels.get("recency_rank") is not None:
-        parts.append("rec")
-    return "/".join(parts) or "—"
+    """What found a record: its words, its meaning, or both."""
+    parts = [name for name, there in (("words", channels.get("words") or channels.get("coverage")),
+                                      ("meaning", channels.get("vector_similarity") is not None)) if there]
+    return "+".join(parts) or "—"
 
 
 # ---------------------------------------------------------------------------
@@ -112,12 +106,12 @@ def _render_search_plain(
         date = _date_prefix(hit.get("occurred_at_local") or hit.get("occurred_at_utc"))
         cat = hit.get("category") or "—"
         text = _trunc(hit.get("text"), _TEXT_LIMIT)
-        rrf = hit.get("rrf_score")
+        score = hit.get("score")
         ch_label = _fmt_channels(hit.get("channels") or {})
         eid = hit.get("event_id") or "—"
         print(f"#{rank:<3} {date}  [{cat}]  {text}")
-        rrf_str = f"{rrf:.4f}" if rrf is not None else "n/a"
-        print(f"     why: {_trunc(hit.get('why') or '', _WHY_LIMIT) or '—'} | id: {eid} | score: {rrf_str} | ch: {ch_label}")
+        score_text = f"{score:.2f}" if score is not None else "n/a"
+        print(f"     why: {_trunc(hit.get('why') or '', _WHY_LIMIT) or '—'} | id: {eid} | score: {score_text} | ch: {ch_label}")
 
 
 def _render_search_rich(
@@ -147,15 +141,15 @@ def _render_search_rich(
     table.add_column("Category", style="green", width=22)
     table.add_column("Text", max_width=_TEXT_LIMIT)
     table.add_column("Score", style="dim", width=7)
-    table.add_column("Ch.", style="dim", width=9)
+    table.add_column("Found by", style="dim", width=13)
     for rank, hit in enumerate(results, 1):
         date = _date_prefix(hit.get("occurred_at_local") or hit.get("occurred_at_utc"))
         cat = hit.get("category") or "—"
         text = _trunc(hit.get("text"), _TEXT_LIMIT)
-        rrf = hit.get("rrf_score")
-        rrf_str = f"{rrf:.4f}" if rrf is not None else "n/a"
+        score = hit.get("score")
+        score_text = f"{score:.2f}" if score is not None else "n/a"
         ch_label = _fmt_channels(hit.get("channels") or {})
-        table.add_row(f"#{rank}", date, cat, text, rrf_str, ch_label)
+        table.add_row(f"#{rank}", date, cat, text, score_text, ch_label)
         # dim line for why + id
         why = _trunc(hit.get("why") or "", _WHY_LIMIT)
         eid = hit.get("event_id") or "—"

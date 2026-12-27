@@ -199,7 +199,7 @@ def test_notes_rank_by_meaning_when_the_words_differ(notes, monkeypatch) -> None
     hits = query_memory(manifest, query="what do we wipe prior to shipping")["notes"]
 
     assert hits[0]["path"] == str(files["global"]) and hits[0]["heading"] == "Release cache rule › Rule"
-    assert hits[0]["channels"]["fts_rank"] is None and hits[0]["channels"]["vector_similarity"] > 0.9
+    assert hits[0]["channels"]["words"] == [] and hits[0]["channels"]["vector_similarity"] > 0.9
 
 
 def test_a_note_that_holds_every_term_makes_recall_confident(notes) -> None:
@@ -353,7 +353,8 @@ def test_full_text_matches_are_scoped_before_they_are_capped(notes) -> None:
 
     found = query_memory(manifest, query="deploy pipeline", project="orbit")
 
-    assert [note["path"] for note in found["notes"]][:2] == [str(files["inside"]), str(files["global"])]
+    assert [note["path"] for note in found["notes"]][:1] == [str(files["inside"])]
+    assert {note["project"] for note in found["notes"]} <= {"orbit", None}  # the 120 of another project stay out
     assert found["no_confident_match"] is False
 
 
@@ -508,13 +509,13 @@ def test_a_malformed_note_vector_is_ignored(notes, monkeypatch, size) -> None:
     assert payload["results"] and payload["notes"] and "notes" not in payload["channel_errors"]
 
 
-def test_a_relaxed_note_match_is_flagged(notes) -> None:
+def test_a_note_that_holds_part_of_the_query_is_found(notes) -> None:
     manifest, _ = notes
     sync_notes(manifest)
 
     payload = query_memory(manifest, query="orbit launching tuesday")
 
-    assert payload["notes"] and payload["relaxed"] is True and "notes_fts" in payload["channels_used"]
+    assert payload["notes"] and "notes_fts" in payload["channels_used"]
 
 
 def test_a_bad_notes_section_stops_the_server_cleanly(chronicle_sandbox, monkeypatch, caplog) -> None:
@@ -562,7 +563,7 @@ def test_equally_ranked_notes_come_newest_first(notes, monkeypatch) -> None:
 
     hits = query_memory(manifest, query="walrus harbor")["notes"]
 
-    assert hits[0]["rrf_score"] == hits[1]["rrf_score"]
+    assert hits[0]["score"] > hits[1]["score"]
     assert [hit["path"] for hit in hits[:2]] == [str(newer), str(older)]
 
 

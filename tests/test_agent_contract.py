@@ -1257,7 +1257,7 @@ def test_health_route_reports_db_ok(chronicle_sandbox) -> None:
     from starlette.testclient import TestClient
 
     server = _sandbox_mcp_server(chronicle_sandbox.manifest_path, profile="chronicler")
-    with TestClient(server.streamable_http_app()) as client:
+    with TestClient(server.streamable_http_app(), base_url="http://127.0.0.1:8000") as client:
         response = client.get("/health")
 
     assert response.status_code == 200

@@ -26,6 +26,7 @@ from urllib.request import OpenerDirector, ProxyHandler, Request, build_opener, 
 ADDRESS_FILE_NAME = "chronicle-server.json"
 ENV_SERVER_URL = "CHRONICLE_SERVER_URL"
 _WILDCARD_HOSTS = {"", "0.0.0.0", "::", "[::]"}
+DEFAULT_PORT = "8000"  # chronicle-mcp without MCP_PORT
 
 
 def address_path(workspace: Path) -> Path:
@@ -96,6 +97,19 @@ def resolve_server_url(explicit: str | None, workspace: Path | None) -> tuple[st
         if recorded:
             return recorded["url"].rstrip("/"), str(address_path(workspace))
     return None, "none"
+
+
+def server_url(workspace: Path | None) -> tuple[str, str]:
+    """Where this installation's server answers, and where that came from.
+
+    The environment, the address the running server wrote into its workspace,
+    or else the one a server started here would take (MCP_HOST, MCP_PORT). A
+    server bound to every interface is asked on loopback.
+    """
+    url, source = resolve_server_url(None, workspace)
+    if url:
+        return url, source
+    return base_url(os.environ.get("MCP_HOST", "127.0.0.1"), int(os.environ.get("MCP_PORT", DEFAULT_PORT))), "default"
 
 
 def is_loopback_url(url: str) -> bool:
