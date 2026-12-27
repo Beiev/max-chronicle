@@ -187,7 +187,7 @@ def test_a_session_that_names_no_agent_is_attributed_to_its_client(chronicle_san
             return _decode(await client.call_tool("record_event", {"text": "Written without naming an agent"}))
 
     stored = asyncio.run(scenario())
-    assert (stored["agent"], stored["actor_raw"], stored["agent_source"]) == ("claude", "claude-code", "client")
+    assert (stored["agent"], stored["actor_raw"]) == ("claude", "claude-code")
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])

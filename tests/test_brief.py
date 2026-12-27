@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
+import re
 import sqlite3
 
 import pytest
@@ -54,7 +55,8 @@ def test_the_brief_opens_as_data_and_lists_tasks_facts_and_decisions(loaded_mani
 
     assert text.startswith(FRAMING)
     assert "alpha/migrate (agent-a, " in text and "Move storage to SQLite" in text and "next: verify the result\n" in text
-    assert f"deploy.target = staging cluster (fact {fact['fact_id']})" in text
+    assert re.search(rf"deploy\.target = staging cluster \(since \d{{4}}-\d\d-\d\d, fact {fact['fact_id']}\)", text)
+    assert "The memory holds 3 records, 1 current facts, 1 tasks at work." in text
     assert f"Chose weekly releases (event {decision['id']})" in text
     assert fact["id"] not in text  # the decision that set a fact is shown as that fact
     assert brief["counts"] == {"pinned": 0, "open_tasks": 1, "facts": 1, "decisions": 1, "warnings": 1}  # no snapshot yet
@@ -165,8 +167,66 @@ def test_a_fact_shows_its_task_and_an_assumption_says_so(loaded_manifest) -> Non
 
     lines = [line for line in _brief(loaded_manifest, project="alpha")["text"].splitlines() if "deploy.target" in line]
 
-    assert any(line.startswith("- deploy.target = production [task live] (fact ") for line in lines)
-    assert any(line.startswith("- deploy.target = staging [task preview, assumption] (fact ") for line in lines)
+    assert any(line.startswith("- deploy.target = production [task live] (since ") for line in lines)
+    assert any(line.startswith("- deploy.target = staging [task preview, assumption] (since ") for line in lines)
+
+
+def test_the_other_facts_are_named_so_that_a_reader_can_ask(loaded_manifest) -> None:
+    for number in range(12):
+        _record(loaded_manifest, f"Rule {number}", project="alpha", days_ago=20 - number,
+                fact={"slot": f"rule.{number:02d}", "value": f"value-{number}", "kind": "decision"})
+
+    text = _brief(loaded_manifest, project="alpha")["text"]
+
+    assert "rule.11 = value-11" in text and "value-0 " not in text
+    assert "## Also on record here: ask query_memory by name\n- rule.00, rule.01, rule.02, rule.03, rule.04, rule.05\n" in text
+
+
+def test_a_task_nobody_touched_for_two_weeks_is_asleep_not_open(loaded_manifest) -> None:
+    _record(loaded_manifest, "Handoff", project="alpha", task_id="old", days_ago=40,
+            checkpoint={"goal": "Forgotten work", "next_steps": ["Go on"]})
+    _record(loaded_manifest, "Handoff", project="alpha", task_id="kept", days_ago=40,
+            checkpoint={"goal": "Slow work", "next_steps": ["Go on"]})
+    _record(loaded_manifest, "Still going", project="alpha", task_id="kept", days_ago=2)  # any record wakes a task
+    _record(loaded_manifest, "Handoff", project="alpha", task_id="waits", days_ago=1,
+            checkpoint={"goal": "Needs a key", "status": "blocked"})
+
+    with open_connection(config_from_manifest(loaded_manifest)) as connection, connection:
+        # An observation is dated by the clock; these were made on the days of their events.
+        connection.execute("UPDATE event_observations SET recorded_at_utc = "
+                           "(SELECT e.recorded_at_utc FROM events e WHERE e.id = event_id)")
+
+    brief = _brief(loaded_manifest, project="alpha")
+
+    assert "Slow work" in brief["text"] and "Forgotten work" not in brief["text"]
+    assert "asleep, no record for two weeks or more: old" in brief["text"]
+    assert ", blocked): Needs a key" in brief["text"] and brief["counts"]["open_tasks"] == 2
+
+
+def test_upkeep_of_the_memory_wakes_no_task(loaded_manifest) -> None:
+    _record(loaded_manifest, "Handoff", project="alpha", task_id="old",
+            checkpoint={"goal": "Forgotten work", "next_steps": ["Go on"]})
+    fact = _record(loaded_manifest, "Old rule", project="alpha", task_id="old",
+                   fact={"slot": "rule", "value": "yes", "kind": "decision"})
+    config = config_from_manifest(loaded_manifest)
+    with open_connection(config) as connection, connection:
+        connection.execute("UPDATE event_observations SET recorded_at_utc = '2026-08-01T00:00:00Z'")
+        # The next observations are dated by the clock, long after NOW: as fresh as can be.
+
+    _record(loaded_manifest, "Rule retired in an audit", project="alpha", task_id="old", category="maintenance",
+            fact={"slot": "rule", "retire": True, "supersedes": fact["fact_id"]})
+    assert "Forgotten work" not in _brief(loaded_manifest, project="alpha")["text"]
+
+    _record(loaded_manifest, "Took it up again", project="alpha", task_id="old")
+    assert "Forgotten work" in _brief(loaded_manifest, project="alpha")["text"]
+
+
+def test_a_reader_of_one_task_gets_a_brief_without_the_others(loaded_manifest) -> None:
+    _checkpoint(loaded_manifest, "alpha", "migrate", "Move storage to SQLite")
+
+    text = build_brief(loaded_manifest, project="alpha", for_task=True)["text"]
+
+    assert "Project: alpha" in text and "Move storage" not in text and "## Protocol" not in text
 
 
 def test_a_replaced_decision_does_not_come_back(loaded_manifest) -> None:

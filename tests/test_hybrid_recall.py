@@ -383,7 +383,7 @@ class TestQueryMemory:
         if result_ids:
             assert result_ids[0] == events[0]["id"]
 
-    def test_rrf_result_shape(self, loaded_manifest) -> None:
+    def test_result_shape(self, loaded_manifest) -> None:
         """Each result must have required keys."""
         self._seed_events(loaded_manifest)
 
@@ -403,10 +403,10 @@ class TestQueryMemory:
             assert "category" in hit
             assert "occurred_at_utc" in hit
             assert "project" in hit
-            assert "rrf_score" in hit
+            assert "score" in hit
             assert "channels" in hit
             ch = hit["channels"]
-            assert set(ch.keys()) >= {"fts_rank", "vector_similarity", "recency_rank"}
+            assert set(ch.keys()) >= {"words", "coverage", "vector_similarity"}
 
     def test_degraded_true_when_ollama_down(self, loaded_manifest) -> None:
         self._seed_events(loaded_manifest)

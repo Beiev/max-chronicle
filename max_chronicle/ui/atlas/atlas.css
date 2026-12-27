@@ -221,6 +221,9 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 .search-box li .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-box li .meta { flex: none; color: var(--muted); font-size: 11.5px; }
 .search-box li mark { background: none; color: var(--brass); }
+.search-box li .label.said { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.45; }
+.search-empty { margin: 0; padding: 14px 20px 16px; color: var(--muted); font-size: 13px; }
+.search-empty:empty { display: none; }
 .search-hint { padding: 9px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; display: flex; gap: 6px; align-items: center; }
 
 /* loading */

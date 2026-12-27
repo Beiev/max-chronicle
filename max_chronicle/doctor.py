@@ -25,12 +25,10 @@ from urllib.error import HTTPError, URLError
 from . import __version__, embeddings
 from .brief import _read_only
 from .automation import JOB_NAMES
-from .server_address import open_server as urlopen  # a loopback server never through a proxy
+from .server_address import open_server as urlopen, server_url as find_server  # a loopback server never through a proxy
 from .store import config_from_manifest, target_schema_version
 
 SERVER_TIMEOUT_S = 2.0
-SERVER_DEFAULT_PORT = "8000"  # the server's own default (chronicle-mcp without MCP_PORT)
-_WILDCARD_HOSTS = {"", "0.0.0.0", "::", "[::]"}
 BACKUP_WARN_DAYS = 3
 DISK_WARN_RATIO = 0.10
 LAUNCHCTL_TIMEOUT_S = 5.0
@@ -44,22 +42,6 @@ _LOCAL_ERRNOS = frozenset(
         for name in ("EADDRNOTAVAIL", "EADDRINUSE", "EMFILE", "ENFILE", "ENOBUFS", "ENOMEM", "ENETDOWN", "ENETUNREACH")
     ) if code is not None
 )
-
-
-def default_server_url() -> str:
-    """CHRONICLE_SERVER_URL, else the address the server itself reads from MCP_HOST and MCP_PORT.
-
-    A server bound to every interface is asked on loopback.
-    """
-    explicit = os.environ.get("CHRONICLE_SERVER_URL")
-    if explicit:
-        return explicit.rstrip("/")
-    host = os.environ.get("MCP_HOST", "127.0.0.1")
-    if host in _WILDCARD_HOSTS:
-        host = "127.0.0.1"
-    elif ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    return f"http://{host}:{os.environ.get('MCP_PORT', SERVER_DEFAULT_PORT)}"
 
 
 def server_status(url: str) -> dict[str, Any]:
@@ -156,7 +138,7 @@ def runtime_component(manifest: dict[str, Any], automation: Any, *, server_url: 
     now = now or datetime.now(timezone.utc)
     config = config_from_manifest(manifest)
     component: dict[str, Any] = {"package_version": __version__,
-                                 "server": server_status(server_url or default_server_url())}
+                                 "server": server_status(server_url or find_server(config_from_manifest(manifest).status_root)[0])}
     warnings: list[str] = []
     try:
         with _read_only(config) as connection:

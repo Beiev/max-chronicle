@@ -16,9 +16,9 @@ The core storage model:
 
 Current operational database version:
 
-- `PRAGMA user_version = 18`
-- latest applied migration: `0018_without_mem0.sql`
-- next migration number: `0019`
+- `PRAGMA user_version = 20`
+- latest applied migration: `0020_event_links.sql`
+- next migration number: `0021`
 
 Migration `0007` adds the missing hot-path indexes for recent-event reads, outbox scans, latest situation lookup, and latest snapshot lookup.
 Migration `0008` (memory v3) adds `entity_aliases`, the facts/episodes layer (`facts`, `episodes`, `fact_transactions`, `facts_fts`), `llm_calls`, and `recall_outbox`.
@@ -196,6 +196,10 @@ unique index (0015) allows one active value per slot, a missing project or task
 counting as one scope. `current_facts` is a view,
 not a separately rewritten truth store. `facts.kind` distinguishes
 observations, decisions, and assumptions.
+
+`event_links` (0020) holds what an event rests on (`because_of`) and what it puts out
+of date (`replaces`), as its author named them; the observation keeps the same ids in
+its payload.
 
 Events, observations, fact mutations, and artifact links share one transaction.
 Lexical/vector recall excludes superseded fact events, while historical reads

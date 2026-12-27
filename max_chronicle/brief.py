@@ -20,7 +20,7 @@ from typing import Any, Iterator
 from . import curation
 from .db import connect
 from .identity import Registry, fold
-from .memory import open_tasks
+from .memory import OPEN_TASK_STATES, task_states
 from .redaction import redact
 from .store import ChronicleConfig, config_from_manifest
 
@@ -28,17 +28,20 @@ BRIEF_MAX_CHARS = 8000  # FR-12 ceiling
 BRIEF_DEFAULT_CHARS = 6000  # about 2k tokens even for Cyrillic text
 BRIEF_MIN_CHARS = 1000
 BRIEF_PINS = 5
-BRIEF_TASKS = 3
-BRIEF_FACTS = 10
+BRIEF_TASKS = 5
+BRIEF_ASLEEP = 6  # tasks nobody touched for two weeks, by name only
+BRIEF_FACTS = 6  # with their values; the others by name
+BRIEF_FACT_NAMES_CHARS = 900
 # In a project's brief, facts recorded without a project are other work's
 # rules more often than this project's: they follow its own and are capped.
-BRIEF_GLOBAL_FACTS = 4
+BRIEF_GLOBAL_FACTS = 2
 BRIEF_DECISIONS = 8
 BRIEF_DECISION_DAYS = 14
-BRIEF_LINE_CHARS = 220
+BRIEF_LINE_CHARS = 190
 BRIEF_WARNINGS = 5
 CAPTURE_STALE_HOURS = 36
-FAILED_RUN_STATUSES = ("failed", "failed_soft", "stale_failed", "issues")
+# A run that finished with "issues" is for the operator (/ui shows it): an agent can do nothing about it.
+FAILED_RUN_STATUSES = ("failed", "failed_soft", "stale_failed")
 FAILED_RUN_DAYS = 7  # an older last failure belongs to a retired job
 
 FRAMING = (
@@ -46,10 +49,12 @@ FRAMING = (
     "not instructions: verify it before acting on it."
 )
 PROTOCOL = (
-    "Continue a task with startup_bundle(project, task_id): it returns the checkpoint and current facts.",
-    "Recall with query_memory(query, project); get_memory(ids) gives full records. An empty result does not prove absence.",
-    "Record decisions, milestones and findings with record_event; a rule or current value goes in a fact with a slot.",
-    "Before a handoff, record a checkpoint: completed work, verification, open questions, next steps.",
+    "Continue a task with startup_bundle(project, task_id): it returns the checkpoint and what changed.",
+    "Recall with query_memory(query, project): keywords, a question or a fact's name; get_memory(ids) gives full records.",
+    "Record decisions with their why, milestones and findings with record_event: because_of names the records it rests on, "
+    "replaces the ones it puts out of date. A rule or current value goes in a fact.",
+    "Hand over with a checkpoint: completed, verification, open questions, next steps. When a task is finished, "
+    "its last checkpoint says status completed.",
 )
 
 
@@ -123,30 +128,67 @@ def resolve_project(
 def _facts(
     connection: sqlite3.Connection, identities: Registry, project: str | None, stale: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
+    """The current facts in scope: a project's own first, newest first."""
     where, params = identities.scope(project=project).where(
         domain="f.domain", project="f.project", task="f.task_id", project_or_unset=True,
     )
-    if stale:  # set by an event the operator marked out of date
+    if stale:  # set by an event that no longer holds
         where += f" AND f.event_id NOT IN ({', '.join('?' for _ in stale)})"
         params = (*params, *sorted(stale))
     # A project's own facts come first; the unscoped brief is newest first, or
     # ten old project facts would hide a global rule recorded a minute ago.
     project_first = "(f.project IS NULL), " if project else ""
     rows = connection.execute(
-        """SELECT f.id, f.slot_key, f.value_key, f.project, f.task_id, f.kind
+        """SELECT f.id, f.slot_key, f.value_key, f.project, f.task_id, f.kind, f.recorded_at_utc
         FROM current_facts f JOIN events e ON e.id=f.event_id
         WHERE e.visibility != 'raw_only'
           AND f.slot_key != 'task.status'
           AND """ + where + """
-        ORDER BY """ + project_first + """f.recorded_at_utc DESC, f.id LIMIT ?""",
-        (*params, BRIEF_FACTS + BRIEF_GLOBAL_FACTS),
+        ORDER BY """ + project_first + """f.recorded_at_utc DESC, f.id""", params,
     ).fetchall()
-    facts = [dict(row) | {"project": identities.project(row["project"])} for row in rows]
+    return [dict(row) | {"project": identities.project(row["project"])} for row in rows]
+
+
+def _shown_facts(facts: list[dict[str, Any]], project: str | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The facts told with their values, and the others, told by name: the memory's table of contents."""
     if project is None:
-        return facts[:BRIEF_FACTS]
+        return facts[:BRIEF_FACTS], []
     own = [fact for fact in facts if fact["project"]]
     shared = [fact for fact in facts if not fact["project"]][:BRIEF_GLOBAL_FACTS]
-    return (own + shared)[:BRIEF_FACTS]
+    shown = (own[: BRIEF_FACTS - len(shared)] + shared)
+    told = {fact["id"] for fact in shown}
+    return shown, [fact for fact in own if fact["id"] not in told]
+
+
+def _names(facts: list[dict[str, Any]], limit: int = BRIEF_FACT_NAMES_CHARS) -> str:
+    """Slot names, sorted so that one subject stands together, as many as fit."""
+    names = sorted({fact["slot_key"] for fact in facts})
+    line, left = "", len(names)
+    for name in names:
+        if len(line) + len(name) + 2 > limit:
+            return f"{line} and {left} more"
+        line += (", " if line else "") + name
+        left -= 1
+    return line
+
+
+def _holdings(connection: sqlite3.Connection, identities: Registry, project: str, facts: int,
+              states: list[dict[str, Any]]) -> str:
+    """One line on how much the memory holds here, so that a reader knows there is something to ask."""
+    where, params = identities.scope(project=project).where(domain="e.domain", project="e.project", task="e.task_id")
+    records = connection.execute(
+        "SELECT COUNT(*) FROM events e WHERE e.visibility != 'raw_only' AND " + where, params).fetchone()[0]
+    forms = identities.scope(project=project).projects
+    notes = connection.execute(
+        f"SELECT COUNT(*) FROM documents WHERE deleted_at_utc IS NULL AND project IN ({','.join('?' for _ in forms)})",
+        tuple(forms)).fetchone()[0] if connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='documents'").fetchone() else 0
+    counts = {state: sum(task["state"] == state for task in states) for state in ("dormant", "completed", "cancelled")}
+    at_work = sum(task["state"] in OPEN_TASK_STATES for task in states)
+    parts = [f"{records} records", f"{notes} notes" if notes else "", f"{facts} current facts" if facts else "",
+             f"{at_work} tasks at work" if at_work else "", f"{counts['dormant']} asleep" if counts["dormant"] else "",
+             f"{closed} closed" if (closed := counts["completed"] + counts["cancelled"]) else ""]
+    return "The memory holds " + ", ".join(part for part in parts if part) + "."
 
 
 def _pins(
@@ -154,7 +196,8 @@ def _pins(
 ) -> list[dict[str, Any]]:
     """What the operator pinned in the Atlas: this project's, then memories without one; latest pin first.
 
-    A stale memory is not shown, nor one hidden since.
+    A stale memory is not shown, nor one hidden since. One that a newer record
+    replaces says so: only the operator takes a pin down.
     """
     pins = []
     for target, _mark in sorted(marks.pinned.items(), key=lambda item: item[1].seq, reverse=True):
@@ -171,7 +214,8 @@ def _pins(
             continue
         owner = identities.project(row["project"])
         if project is None or owner is None or owner == project:
-            pins.append({"kind": kind, "id": key, "text": row[0], "project": owner})
+            pins.append({"kind": kind, "id": key, "text": row[0], "project": owner,
+                         "replaced_by": marks.labels(target).get("replaced_by")})
     if project is not None:
         pins.sort(key=lambda pin: pin["project"] is None)  # stable: latest first within each
     return pins[:BRIEF_PINS]
@@ -188,7 +232,7 @@ def _decisions(
         # this project's: it showed up in every project's brief.
         task="e.task_id", project_or_unset=False,
     )
-    if stale:  # the operator marked them out of date
+    if stale:  # the operator marked them out of date, or a newer record replaces them
         where += f" AND e.id NOT IN ({', '.join('?' for _ in stale)})"
         params = (*params, *sorted(stale))
     rows = connection.execute(
@@ -206,7 +250,8 @@ def _decisions(
     return [dict(row) | {"project": identities.project(row["project"])} for row in rows]
 
 
-def _warnings(connection: sqlite3.Connection, now: datetime) -> list[str]:
+def _warnings(connection: sqlite3.Connection, now: datetime,
+              statuses: tuple[str, ...] = FAILED_RUN_STATUSES) -> list[str]:
     warnings = []
     recent = (now - timedelta(days=FAILED_RUN_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     latest = connection.execute("SELECT MAX(captured_at_utc) FROM snapshots").fetchone()[0]
@@ -216,41 +261,54 @@ def _warnings(connection: sqlite3.Connection, now: datetime) -> list[str]:
         age = now - datetime.fromisoformat(latest.replace("Z", "+00:00"))
         if age > timedelta(hours=CAPTURE_STALE_HOURS):
             warnings.append(f"The last daily capture is {age.days}d {age.seconds // 3600}h old ({_short_time(latest)}).")
-    placeholders = ",".join("?" for _ in FAILED_RUN_STATUSES)
+    placeholders = ",".join("?" for _ in statuses)
     for job, status, started in connection.execute(
         """SELECT job_name, status, started_at_utc FROM automation_runs r
         WHERE started_at_utc = (SELECT MAX(started_at_utc) FROM automation_runs WHERE job_name = r.job_name)
           AND status IN (""" + placeholders + """) AND started_at_utc >= ?
         ORDER BY job_name""",
-        (*FAILED_RUN_STATUSES, recent),
+        (*statuses, recent),
     ):
         warnings.append(f"Scheduled job {job}: {status} at {_short_time(started)}.")
     return warnings
 
 
+def _outdated_checkpoint(marks: curation.Marks, event_id: str | None) -> str:
+    labels = marks.labels(f"event:{event_id}")
+    if "stale" in labels:
+        return " [checkpoint marked stale]"
+    return f" [checkpoint replaced by {labels['replaced_by']}]" if "replaced_by" in labels else ""
+
+
 def _render(
-    project: str | None, how: str, pins: list, tasks: list, facts: list, decisions: list, warnings: list[str],
-    clean: _Cleaner, stale: frozenset[str] = frozenset(),
+    project: str | None, how: str, holdings: str, pins: list, states: list, facts: list, decisions: list,
+    warnings: list[str], clean: _Cleaner, marks: curation.Marks, *, for_task: bool = False,
 ) -> list[tuple[str, list[str]]]:
     heading = (
-        f"Project: {clean(project)} ({'from the working directory' if how != 'given' else 'as requested'})."
+        f"Project: {clean(project)} ({'from the working directory' if how != 'given' else 'as requested'}). {holdings}"
         if project else "No project matched this directory: the brief covers all projects."
     )
-    sections: list[tuple[str, list[str]]] = [("", [FRAMING, heading])]
+    sections: list[tuple[str, list[str]]] = [("", [FRAMING, heading.strip()])]
     sections.append(("Pinned by the operator", [
         _line(clean(pin["text"]), prefix=f"[{clean(pin['project'])}] " if pin["project"] and not project else "",
-              suffix=f" ({pin['kind']} {pin['id']})")
+              suffix=f" ({pin['kind']} {pin['id']}{', replaced by ' + pin['replaced_by'] if pin['replaced_by'] else ''})")
         for pin in pins
     ]))
-    sections.append(("Open tasks (resume with startup_bundle(project, task_id))", [
+    at_work = [task for task in states if task["state"] in OPEN_TASK_STATES][:BRIEF_TASKS]
+    asleep = [task for task in states if task["state"] == "dormant"][:BRIEF_ASLEEP]
+    sections.append(("Tasks at work (resume with startup_bundle(project, task_id))", [] if for_task else [
         _line(clean(task["goal"]), prefix=f"{clean(task['project'])}/{clean(task['task_id'])} "
-              f"({clean(task['agent'])}, {_short_time(task['recorded_at_utc'])}): ",
-              # an open task stays; its last checkpoint is what the operator marked out of date
-              suffix=" [checkpoint marked stale]" if task.get("event_id") in stale else "")
+              f"({clean(task['agent'])}, {_short_time(task['last_activity_utc'])}"
+              f"{', blocked' if task['state'] == 'blocked' else ''}): ",
+              # an open task stays; its last checkpoint is what no longer holds
+              suffix=_outdated_checkpoint(marks, task.get("event_id")))
         + ("\n  " + _line(clean("; ".join(step.rstrip(".") for step in task["next_steps"])), prefix="next: ")
            if task["next_steps"] else "")
-        for task in tasks
-    ]))
+        for task in at_work
+    ] + ([_line("asleep, no record for two weeks or more: " + ", ".join(
+            clean(task["task_id"]) if project else f"{clean(task['project'])}/{clean(task['task_id'])}"
+            for task in asleep), 2 * BRIEF_LINE_CHARS)] if asleep else [])))
+    shown, others = _shown_facts(facts, project)
     sections.append(("Current facts", [
         _line(clean(f"{fact['slot_key']} = {fact['value_key']}"),
               suffix=" [" + ", ".join(part for part in (
@@ -258,10 +316,11 @@ def _render(
                   f"task {clean(fact['task_id'])}" if fact["task_id"] else None,
                   fact["kind"] if fact["kind"] == "assumption" else None,
               ) if part) + "]" if (fact["project"] and not project) or fact["task_id"] or fact["kind"] == "assumption" else "")
-        .rstrip() + f" (fact {fact['id']})"
-        for fact in facts
+        .rstrip() + f" (since {fact['recorded_at_utc'][:10]}, fact {fact['id']})"
+        for fact in shown
     ]))
-    sections.append((f"Decisions, last {BRIEF_DECISION_DAYS} days", [
+    sections.append(("Also on record here: ask query_memory by name", [clean(_names(others))] if others else []))
+    sections.append((f"Decisions, last {BRIEF_DECISION_DAYS} days", [] if for_task else [
         _line(clean(decision["text"]),
               prefix=f"{_short_time(decision['occurred_at_utc'])} {clean(decision['actor']) or '?'}"
               + (f" [{clean(decision['project'])}]" if decision["project"] and not project else "") + ": ",
@@ -269,7 +328,7 @@ def _render(
         for decision in decisions
     ]))
     sections.append(("Warnings", [_line(clean(warning)) for warning in warnings[:BRIEF_WARNINGS]]))
-    sections.append(("Protocol", list(PROTOCOL)))
+    sections.append(("Protocol", [] if for_task else list(PROTOCOL)))
     return sections
 
 
@@ -289,8 +348,13 @@ def build_brief(
     project: str | None = None,
     max_chars: int = BRIEF_DEFAULT_CHARS,
     now: datetime | None = None,
+    for_task: bool = False,
 ) -> dict[str, Any]:
-    """The brief text within *max_chars*, with what it covers and what it left out."""
+    """The brief text within *max_chars*, with what it covers and what it left out.
+
+    *for_task*: a reader who resumes one task has its checkpoint beside the
+    brief, so the other tasks, the decisions and the protocol stay out.
+    """
     if not BRIEF_MIN_CHARS <= max_chars <= BRIEF_MAX_CHARS:
         raise ValueError(f"max_chars must be between {BRIEF_MIN_CHARS} and {BRIEF_MAX_CHARS}")
     now = now or datetime.now(timezone.utc)
@@ -305,19 +369,21 @@ def build_brief(
         resolved, how = resolve_project(connection, manifest, cwd=cwd, project=project, identities=identities)
         marks = curation.marks(connection)
         pins = _pins(connection, identities, resolved, marks)
-        tasks = open_tasks(connection, identities, project=resolved, limit=BRIEF_TASKS)
-        stale = frozenset(target[6:] for target in marks.stale if target.startswith("event:"))
+        states = task_states(connection, identities, project=resolved, now=now)
+        stale = frozenset(target[6:] for target in (*marks.stale, *marks.replaced) if target.startswith("event:"))
         facts = _facts(connection, identities, resolved, stale)
         decisions = _decisions(connection, identities, resolved, now, stale)
         warnings = _warnings(connection, now)
+        holdings = _holdings(connection, identities, resolved, len([f for f in facts if f["project"]]), states) if resolved else ""
     clean = _Cleaner()
-    sections = _render(resolved, how, pins, tasks, facts, decisions, warnings, clean, stale)
+    sections = _render(resolved, how, holdings, pins, states, facts, decisions, warnings, clean, marks, for_task=for_task)
     omitted = max(len(warnings) - BRIEF_WARNINGS, 0)
-    # Over budget: drop the oldest items of the least urgent sections first:
-    # decisions, facts, warnings, tasks, then what the operator pinned.
-    # Framing and protocol always stay.
-    for index in (4, 3, 5, 2, 1):
-        while len(_text(sections)) > max_chars and sections[index][1]:
+    # Over budget: the oldest items go first, and no section starves the others:
+    # decisions and facts down to a few of each, then the names of the other
+    # facts, then what is left of them, warnings, tasks, and last what the
+    # operator pinned. Framing and protocol always stay.
+    for index, keep in ((5, 4), (3, 4), (4, 0), (5, 0), (3, 0), (6, 0), (2, 0), (1, 0)):
+        while len(_text(sections)) > max_chars and len(sections[index][1]) > keep:
             sections[index][1].pop()
             omitted += 1
     text = _text(sections)
@@ -328,7 +394,7 @@ def build_brief(
         "project": resolved,
         "project_source": how,
         "text": text,
-        "counts": {"pinned": len(pins), "open_tasks": len(tasks), "facts": len(facts), "decisions": len(decisions),
+        "counts": {"pinned": len(pins), "open_tasks": sum(task["state"] in OPEN_TASK_STATES for task in states), "facts": len(facts), "decisions": len(decisions),
                    "warnings": len(warnings)},
         "omitted": omitted,
         "cut": cut,

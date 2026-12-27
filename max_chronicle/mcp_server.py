@@ -75,7 +75,7 @@ from .store import (
     target_schema_version,
 )
 from .identity import UNKNOWN_AGENT, Registry
-from .agent_surface import get_items, index_view
+from .agent_surface import get_items, index_view, task_view, write_receipt
 from .liveness import BackgroundEmbedder, LoopMonitor
 from .scheduler import Scheduler
 from .notes import note_settings, read_note, sync_notes
@@ -178,6 +178,18 @@ RECALL_QUERY_ARG = Annotated[str, Field(description="What to recall: words or a 
 DETAIL_ARG = Annotated[
     Literal["index", "full"],
     Field(description="index (default): one short line per hit; full: every hit's whole record and provenance."),
+]
+BECAUSE_OF_ARG = Annotated[
+    list[str] | None,
+    Field(max_length=10, description="Ids of the records this one rests on or continues: the decision it carries out, the finding it follows from, the record it corrects in part. event:<id>, fact:<id> or note:<id>, as query_memory, get_memory and the brief give them."),
+]
+REPLACES_ARG = Annotated[
+    list[str] | None,
+    Field(max_length=10, description="Ids of events that no longer hold, as a whole, because of this one: recall ranks them lower and points here. A fact is replaced with fact.supersedes instead; for a correction in part name the event in because_of."),
+]
+TRACE_ARG = Annotated[
+    Literal["why", "effect"] | None,
+    Field(description="why: the chain of records this one rests on and replaced, step by step; effect: what came of it. Omit for the direct links."),
 ]
 IDS_ARG = Annotated[
     list[str],
@@ -552,7 +564,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         return decorator
 
     @server.custom_route("/health", methods=["GET"])
-    async def route_health(_: Request) -> JSONResponse:
+    async def route_health(request: Request) -> JSONResponse:
         # Lives on the Starlette app, outside the MCP session machinery: it
         # answers even when sessions are wedged, and hangs together with the
         # event loop — exactly the signal the external watchdog polls for.
@@ -582,6 +594,10 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
             "db_ok": db_ok,
             "uptime_s": round(time.time() - _PROCESS_STARTED_AT),
             "version": __version__,
+        }
+        if not viewer.allowed(request.headers):  # a page of another site learns that it is up, not where it lives
+            return JSONResponse(payload, status_code=200 if db_ok else 503)
+        payload |= {
             "pid": os.getpid(),
             "profile": profile,
             "mcp_endpoints": endpoints,
@@ -629,6 +645,9 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
             case ["api", "item"]:
                 identifier = request.query_params.get("id", "")
                 work = lambda: atlas.item_payload(manifest(), identifier)  # noqa: E731
+            case ["api", "search"]:
+                wanted = request.query_params.get("q", "")
+                work = lambda: atlas.search_payload(manifest(), wanted)  # noqa: E731
             case ["api", "atlas", "link"]:
                 ends = request.query_params.get("a", ""), request.query_params.get("b", "")
                 work = lambda: atlas.link_payload(manifest(), *ends)  # noqa: E731
@@ -902,16 +921,22 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         # which was the default before the brief: it gets what it asked for.
         if mode == "brief" and not (focus or title or capture or not compact):
             loaded = manifest()
-            brief = build_brief(loaded, project=project)
+            brief = build_brief(loaded, project=project, for_task=bool(task_id))
             payload = {"brief": brief["text"], "project": brief["project"], "counts": brief["counts"]}
+            if since:  # a reader that comes back knows the brief: only what is new
+                payload = {"project": brief["project"]}
             if task_id:
                 # The brief alone used to answer a task_id: an agent believed it had
                 # resumed the task without ever seeing its checkpoint.
                 # The same domain as the bundle's, so a cursor saved from either mode
                 # resumes in both.
-                payload["task_context"] = read_task_context(
+                context = read_task_context(
                     loaded, domain=domain, project=brief["project"] or project, task_id=task_id,
                     since=since, before=before, limit=limit or BRIEF_TASK_CHANGES)
+                if since and not context["changes"]:
+                    payload["task_context"] = {"changes": [], "cursor": context["cursor"]}
+                else:
+                    payload["task_context"] = task_view(context)
             payload.update(_public_identity(identity))
             note_startup(identity, brief["project"] or project)
             return payload
@@ -939,7 +964,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         name="recent_events",
         description=(
             "Cheap latest-N feed of Chronicle events for a domain — situational awareness "
-            "without search; an event the operator marked carries `pinned` or `stale`. "
+            "without search; an event the operator marked carries `pinned` or `stale`, a replaced one `replaced_by`. "
             "For 'what do we know about X' use query_memory instead."
         ),
     )
@@ -1007,17 +1032,15 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         writes=False,
         name="query_memory",
         description=(
-            "Recall: start here for 'what do we know about X'. Searches recorded events (`results`) "
-            "and indexed notes (`notes`) by words and meaning; recency only breaks ties. By default "
-            "each hit is one short line (id, when, project, task, agent, a gist of the text, how it "
-            "matched, and `trust`: assumption if its author said so; else evidence (a source file was "
-            "archived), confirmed (more than one agent recorded the same text) or assertion (one "
-            "agent's word); note for a note); `get_memory(ids)` returns the full records you pick, and detail='full' returns "
-            "them all at once. `stale` means the operator marked a hit out of date (it ranks lower), "
-            "`pinned` that they pinned it to the brief. `no_confident_match` means no hit is a strong match: treat the hits as "
-            "leads. `relaxed` marks a weaker word-stem match, `degraded` a skipped channel (word "
-            "search still works when the embedding model is down). An empty result does not prove "
-            "the memory is absent."
+            "Recall: start here for 'what do we know about X'. A few keywords or a question, in any "
+            "language: records are ranked by meaning and by how many of the words they hold, so extra "
+            "words do no harm. One list, best first, of recorded events and notes; each hit is one "
+            "line: the passage that answers (`from` names the field when it is not the text), how it "
+            "matched, the current `fact` it set, and `trust` (evidence: a source file was archived; "
+            "confirmed: more than one agent recorded it; assertion: one agent's word; assumption; note). "
+            "`get_memory(ids)` returns the whole records you pick. `stale`: the operator marked it out "
+            "of date; `replaced_by`: a newer record holds instead. `no_confident_match`: nothing matches strongly, take the hits as leads. "
+            "`degraded`: a channel was skipped. An empty result does not prove the memory is absent."
         ),
     )
     def tool_query_memory(
@@ -1030,7 +1053,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
     ) -> dict:
         response = query_memory(manifest(), query=query, domain=domain, limit=limit,
                                 project=project, task_id=task_id)
-        return index_view(response) if detail == "index" else response
+        return index_view(response, limit=limit) if detail == "index" else response
 
     @register_tool(
         writes=False,
@@ -1039,12 +1062,14 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
             "Full records for ids that query_memory (or a brief) returned: `event:<id>` gives the "
             "event with its why, checkpoint or fact, evidence files and provenance; `note:<id>` "
             "gives the whole indexed note; `fact:<id>` gives a fact with the event that asserted it. "
-            "A record the operator marked carries `pinned` or `stale`. "
+            "A record the operator marked carries `pinned` or `stale`; `replaced_by` names the record that holds instead. "
+            "`links` are its neighbours: what it rests on, replaces or mentions, and what came of it; "
+            "`trace` follows them all the way to the reasons (why) or the results (effect). "
             "Up to 20 ids; ids that name nothing come back in `missing`."
         ),
     )
-    def tool_get_memory(ids: IDS_ARG) -> dict:
-        return get_items(manifest(), ids)
+    def tool_get_memory(ids: IDS_ARG, trace: TRACE_ARG = None) -> dict:
+        return get_items(manifest(), ids, trace=trace)
 
     @register_tool(
         writes=False,
@@ -1115,9 +1140,10 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         name="record_event",
         description=(
             "Write a durable event: a decision, milestone, finding or handoff, with `why` and "
-            "`source_files` as evidence (archived, secrets redacted). `fact` sets or replaces a "
-            "current value under a slot; `checkpoint` hands a task over (needs project and "
-            "task_id). Unknown but well-formed categories are stored as `note`. "
+            "`source_files` as evidence (archived, secrets redacted). `fact` sets, replaces or "
+            "retires a current value under a slot; `checkpoint` hands a task over (needs project "
+            "and task_id), and with status `completed` closes it. `because_of` names the records this one rests on, "
+            "`replaces` those it puts out of date. Unknown but well-formed categories are stored as `note`. "
             f"{WRITE_DESCRIPTION}"
         ),
     )
@@ -1133,7 +1159,9 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         session_id: SESSION_ARG = None,
         request_id: REQUEST_ARG = None,
         checkpoint: Annotated[Checkpoint | None, Field(description="Structured handoff for the next agent; requires project/task_id.")] = None,
-        fact: Annotated[FactInput | None, Field(description="Explicit current assertion. Changing a slot requires the previous fact ID in supersedes.")] = None,
+        because_of: BECAUSE_OF_ARG = None,
+        replaces: REPLACES_ARG = None,
+        fact: Annotated[FactInput | None, Field(description="Explicit current assertion, e.g. {\"slot\": \"deploy.target\", \"value\": \"staging\", \"kind\": \"decision\"}. Changing a slot requires the previous fact ID in supersedes.")] = None,
         ctx: Context | None = None,
     ) -> dict:
         identity = session_identity(ctx, agent)
@@ -1155,6 +1183,8 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
                 "request_id": request_id,
                 "checkpoint": checkpoint.model_dump() if checkpoint else None,
                 "fact": fact.model_dump() if fact else None,
+                "because_of": because_of,
+                "replaces": replaces,
                 "domain": domain,
                 "category": category,
                 "project": project,
@@ -1173,7 +1203,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         notice = startup_notice(identity, project) if project else None
         if notice:
             stored.update(notice)
-        return stored
+        return write_receipt(stored)
 
     @register_tool(
         writes=True,

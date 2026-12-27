@@ -25,9 +25,9 @@ from typing import Any
 from urllib.parse import quote, unquote, urlencode
 
 from . import curation
-from .agent_surface import get_items
-from .brief import _read_only, _warnings
-from .memory import _scope_filter, open_tasks
+from .agent_surface import get_items, gist, index_view
+from .brief import FAILED_RUN_STATUSES, _read_only, _warnings
+from .memory import OPEN_TASK_STATES, _scope_filter, open_tasks, task_states
 from .recall import query_memory
 from .store import config_from_manifest
 
@@ -37,6 +37,7 @@ _LOOPBACK_HOST = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?")
 _SAME_SITE = {None, "same-origin", "none"}
 PAGE_EVENTS = 30
 OVERVIEW_EVENTS = 20
+SEARCH_HITS = 20
 PROJECT_DAYS = 30
 QUARANTINE = "e.visibility != 'raw_only'"
 CSP = ("default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
@@ -183,7 +184,7 @@ def overview(manifest: dict[str, Any], runtime: dict[str, Any] | None = None) ->
             GROUP BY o.project ORDER BY last DESC""", (*params, since)).fetchall()
         backup = connection.execute(
             "SELECT started_at_utc FROM backup_runs WHERE status = 'ok' ORDER BY started_at_utc DESC LIMIT 1").fetchone()
-        warnings = _warnings(connection, now)
+        warnings = _warnings(connection, now, (*FAILED_RUN_STATUSES, "issues"))
     merged: dict[str, dict[str, Any]] = {}
     for row in projects:
         name = identities.project(row["project"]) or row["project"]
@@ -194,11 +195,11 @@ def overview(manifest: dict[str, Any], runtime: dict[str, Any] | None = None) ->
             f"<br><span class=\"muted\">last good backup {_when(backup[0]) if backup else 'never'}</span></div>"]
     if warnings:
         body.append("<div class=\"card warn\">" + "<br>".join(_e(w) for w in warnings) + "</div>")
-    body.append("<h2>Open tasks</h2>")
+    body.append("<h2>Tasks at work</h2>")
     body.append("".join(
         f"<div class=\"card\">{_project_link(t['project'])} / {_task_link(t['project'], t['task_id'])} "
         f"<span class=\"muted\">{_e(t['agent'])}, {_when(t['recorded_at_utc'])}</span><br>{_e(t['goal'])}"
-        f"{_list(t['next_steps'])}</div>" for t in tasks) or '<p class="muted">No open task.</p>')
+        f"{_list(t['next_steps'])}</div>" for t in tasks) or '<p class="muted">No task at work.</p>')
     body.append(f"<h2>Projects, last {PROJECT_DAYS} days</h2><table><tr><th>Project</th><th>Events</th><th>Last</th></tr>"
                 + "".join(f"<tr><td>{_project_link(name)}</td><td>{entry['events']}</td><td>{_when(entry['last'])}</td></tr>"
                           for name, entry in sorted(merged.items(), key=lambda item: item[1]["last"], reverse=True))
@@ -210,11 +211,12 @@ def overview(manifest: dict[str, Any], runtime: dict[str, Any] | None = None) ->
 def _current_facts(connection, identities, *, project: str | None = None, task_id: str | None = None):
     where, params = identities.scope(project=project, task_id=task_id).where(
         domain="f.domain", project="f.project", task="f.task_id", task_or_unset=True)
-    return connection.execute(
+    stale = curation.marks(connection).stale
+    return [dict(row) | {"stale": f"event:{row['event_id']}" in stale} for row in connection.execute(
         f"""SELECT f.id, f.slot_key, f.value_key, f.recorded_at_utc, f.attributed_to,
                   f.project, f.task_id, f.kind, f.event_id
         FROM current_facts f JOIN events e ON e.id = f.event_id
-        WHERE {QUARANTINE} AND {where} ORDER BY f.slot_key""", params).fetchall()
+        WHERE {QUARANTINE} AND {where} ORDER BY f.slot_key""", params)]
 
 
 def _facts_table(rows) -> str:
@@ -223,7 +225,8 @@ def _facts_table(rows) -> str:
     return ("<table><tr><th>Slot</th><th>Value</th><th>Scope</th><th>By</th><th>Since</th></tr>"
             + "".join(
                 f"<tr><td>{_link('/ui/facts?' + urlencode({'slot': row['slot_key']}), row['slot_key'])}</td>"
-                f"<td>{_e(row['value_key'])}{' <span class=pill>assumption</span>' if row['kind'] == 'assumption' else ''}</td>"
+                f"<td>{_e(row['value_key'])}{' <span class=pill>assumption</span>' if row['kind'] == 'assumption' else ''}"
+                f"{' <span class=pill>stale</span>' if row['stale'] else ''}</td>"
                 f"<td>{_project_link(row['project'])} {_e(row['task_id'] or '')}</td><td>{_e(row['attributed_to'])}</td>"
                 f"<td>{_event_link(row['event_id'], _when(row['recorded_at_utc'])) if row['event_id'] else _when(row['recorded_at_utc'])}</td></tr>"
                 for row in rows) + "</table>")
@@ -234,18 +237,26 @@ def project_page(manifest: dict[str, Any], project: str) -> str:
     identities = config.identities
     name = identities.project(project) or project
     with _read_only(config) as connection:
-        tasks = open_tasks(connection, identities, project=name, limit=20)
+        states = task_states(connection, identities, project=name)
         facts = _current_facts(connection, identities, project=name)
         events = _recent_events(connection, identities, project=name)
         hidden = curation.marks(connection).hidden_notes()  # copies hidden in the Atlas
         notes = sum(1 for (identifier,) in connection.execute(
             "SELECT id FROM documents WHERE deleted_at_utc IS NULL AND project = ?", (name,)) if identifier not in hidden)
     body = [f"<p class=\"muted\">{notes} indexed notes · "
-            + _link("/ui/search?" + urlencode({"project": name}), "search this project") + "</p>", "<h2>Open tasks</h2>"]
+            + _link("/ui/search?" + urlencode({"project": name}), "search this project") + "</p>", "<h2>Tasks at work</h2>"]
     body.append("".join(
         f"<div class=\"card\">{_task_link(t['project'], t['task_id'])} <span class=\"muted\">{_e(t['agent'])}, "
-        f"{_when(t['recorded_at_utc'])}</span><br>{_e(t['goal'])}{_list(t['next_steps'])}</div>" for t in tasks)
-        or '<p class="muted">No open task.</p>')
+        f"{_when(t['last_activity_utc'])}</span>{' <span class=pill>blocked</span>' if t['state'] == 'blocked' else ''}"
+        f"<br>{_e(t['goal'])}{_list(t['next_steps'])}</div>" for t in states if t["state"] in OPEN_TASK_STATES)
+        or '<p class="muted">No task at work.</p>')
+    for title, wanted in (("Asleep", ("dormant",)), ("Closed", ("completed", "cancelled"))):
+        named = [t for t in states if t["state"] in wanted]
+        if named:
+            body.append(f"<details><summary>{title}: {len(named)}</summary><ul>" + "".join(
+                f"<li>{_task_link(t['project'], t['task_id'])} <span class=\"muted\">{_when(t['last_activity_utc'])}"
+                f"{', cancelled' if t['state'] == 'cancelled' else ''}</span> {_e(gist(t['goal'], 120)[0])}</li>"
+                for t in named) + "</ul></details>")
     body.append("<h2>Current facts</h2>" + _facts_table(facts))
     body.append("<h2>Latest events</h2>" + _events_table(events))
     return _page(f"Project {name}", "".join(body))
@@ -305,38 +316,24 @@ def search_page(manifest: dict[str, Any], query: str | None, project: str | None
             "style=\"min-width:160px\"> <button>Search</button></form>")
     if not query:
         return _page("Search", form)
-    response = query_memory(manifest, query=query, project=project or None, limit=20)
+    view = index_view(query_memory(manifest, query=query, project=project or None, limit=SEARCH_HITS), limit=SEARCH_HITS)
     flags = []
-    if response.get("no_confident_match"):
-        flags.append("<span class=\"warn\">no confident match: treat these as leads</span>")
-    if response.get("relaxed"):
-        flags.append("relaxed word-stem match")
-    if response.get("degraded"):
-        flags.append("<span class=\"warn\">degraded: " + _e(", ".join(response.get("channel_errors") or {})) + "</span>")
+    if view["no_confident_match"] and view["results"]:
+        flags.append("<span class=\"warn\">nothing matches strongly: treat these as leads</span>")
+    if view.get("degraded"):
+        flags.append("<span class=\"warn\">degraded: " + _e(", ".join(view["degraded"])) + "</span>")
     rows = []
-    for hit in response.get("results", []):
-        channels = hit.get("channels") or {}
-        why = []
-        if channels.get("fts_rank") is not None:
-            why.append(f"words (rank {channels['fts_rank'] + 1})")
-        if channels.get("vector_similarity") is not None:
-            why.append(f"meaning ({channels['vector_similarity']:.2f})")
-        rows.append(f"<tr><td>{_when(hit.get('occurred_at_utc'))}</td><td>{_project_link(hit.get('project'))}</td>"
-                    f"<td>{_event_link(hit['event_id'], ' '.join((hit.get('text') or '').split())[:200])}</td>"
-                    f"<td class=\"muted\">{_e(', '.join(why))}</td></tr>")
-    notes = []
-    for note in response.get("notes", []):
-        channels = note.get("channels") or {}
-        why = [part for part in (
-            "words" if channels.get("fts_rank") is not None else None,
-            f"meaning ({channels['vector_similarity']:.2f})" if channels.get("vector_similarity") is not None else None) if part]
-        notes.append(f"<tr><td>{_link('/ui/note/' + quote(note['document_id'], safe=''), note.get('title') or note['document_id'])}</td>"
-                     f"<td>{_e(note.get('heading'))}</td><td class=\"muted\">{_e(', '.join(why))}</td></tr>")
+    for hit in view["results"]:
+        kind, _, key = hit["id"].partition(":")
+        where = "/ui/note/" + quote(key, safe="") if kind == "note" else "/ui/event/" + quote(key, safe="")
+        title = hit.get("title") or hit.get("category") or "event"
+        stale = ' <span class="pill">out of date</span>' if hit.get("stale") or hit.get("replaced_by") else ""
+        rows.append(f"<tr><td>{_e(hit['when'])}</td><td>{_project_link(hit.get('project'))}</td>"
+                    f"<td>{_link(where, title)}{stale}<br>{_e(hit.get('text'))}</td>"
+                    f"<td class=\"muted\">{_e(hit['match'])}</td></tr>")
     body = [form, "<p>" + " · ".join(flags) + "</p>" if flags else ""]
-    body.append("<h2>Events</h2>" + ("<table><tr><th>When</th><th>Project</th><th>Text</th><th>Matched by</th></tr>"
-                                     + "".join(rows) + "</table>" if rows else '<p class="muted">No event.</p>'))
-    body.append("<h2>Notes</h2>" + ("<table><tr><th>Note</th><th>Section</th><th>Matched by</th></tr>"
-                                    + "".join(notes) + "</table>" if notes else '<p class="muted">No note.</p>'))
+    body.append("<table><tr><th>When</th><th>Project</th><th>What it says</th><th>Matched by</th></tr>"
+                + "".join(rows) + "</table>" if rows else '<p class="muted">Nothing found. Try other words.</p>')
     return _page(f"Search: {query}", "".join(body))
 
 
@@ -344,7 +341,27 @@ def _marks_html(item: dict[str, Any]) -> str:
     """What the operator marked on a record in the Atlas, when anything."""
     marks = [f"<span class=\"pill\">{label}</span> since {_when(item[key].get('since'))} by {_e(item[key].get('by'))}"
              for key, label in (("pinned", "pinned to the brief"), ("stale", "stale")) if item.get(key)]
+    if item.get("replaced_by"):
+        marks.append(f'<span class="pill">out of date</span> {_link("/ui/event/" + quote(item["replaced_by"][6:], safe=""), "what holds instead")}')
     return f"<p class=\"muted\">{' · '.join(marks)}</p>" if marks else ""
+
+
+_RELATION_NAMES = {"because_of": "Rests on", "replaces": "Replaced", "mentions": "Mentions",
+                   "led_to": "Led to", "replaced_by": "Replaced by", "mentioned_by": "Mentioned by"}
+
+
+def _links_html(item: dict[str, Any]) -> str:
+    """What a record rests on and what came of it, a line per neighbour."""
+    near = item.get("links") or {}
+    rows = []
+    for relation, name in _RELATION_NAMES.items():
+        for line in near.get(relation) or []:
+            kind, _, key = line["id"].partition(":")
+            rows.append(f"<tr><td>{name}</td><td>{_e(line.get('when'))}</td>"
+                        f"<td>{_link(f'/ui/{kind}/' + quote(key, safe=''), line.get('fact') or line.get('text') or kind)}</td></tr>")
+        if more := (near.get("more") or {}).get(relation):
+            rows.append(f'<tr><td>{name}</td><td></td><td class="muted">and {more} more</td></tr>')
+    return "<h2>How it came to this</h2><table>" + "".join(rows) + "</table>" if rows else ""
 
 
 def item_page(manifest: dict[str, Any], identifier: str) -> str | None:
@@ -354,7 +371,7 @@ def item_page(manifest: dict[str, Any], identifier: str) -> str | None:
     item = found[0]
     if item["kind"] == "note":
         body = (f"<p class=\"muted\">{_e(item.get('path'))} · modified {_when(item.get('modified_at_utc'))}</p>"
-                + _marks_html(item) + f"<div class=\"card\"><pre>{_e(item.get('text'))}</pre></div>")
+                + _marks_html(item) + f"<div class=\"card\"><pre>{_e(item.get('text'))}</pre></div>" + _links_html(item))
         return _page(item.get("title") or "Note", body)
     parts = [f"<p class=\"muted\">{_e(item.get('agent'))} · {_when(item.get('recorded_at'))} · "
              f"{_project_link(item.get('project'))} {_task_link(item.get('project'), item.get('task_id'))} · "
@@ -369,6 +386,7 @@ def item_page(manifest: dict[str, Any], identifier: str) -> str | None:
         fact = item["fact"]
         parts.append(f"<h2>Fact</h2><div class=\"card\">{_link('/ui/facts?' + urlencode({'slot': fact.get('slot', '')}), fact.get('slot'))}"
                      f" = {_e(fact.get('value'))} <span class=\"pill\">{_e(fact.get('kind'))}</span></div>")
+    parts.append(_links_html(item))
     if item.get("source_files"):
         parts.append("<h2>Evidence files</h2>" + _list([str(path) for path in item["source_files"]]))
     observations = (item.get("provenance") or {}).get("observations") or []

@@ -24,13 +24,21 @@ it and the old one stays inspectable.
   session. Confirmations by other agents keep every author.
 - **Fact.** A current assertion under a stable `slot` (`deployment.target`,
   `policy.capture`) with a `kind`: `observed`, `decision` or `assumption`. A fact
-  stays current until a newer one names it in `supersedes`; prose is never
-  promoted into a fact on its own.
+  stays current until a newer one names it in `supersedes`, or until it is
+  retired; prose is never promoted into a fact on its own.
 - **Checkpoint.** A task's handoff, attached to an event: goal, completed work,
-  verification actually run, open questions, next steps. The latest checkpoint is
-  what the next agent resumes from.
-- **Task.** A `project` plus a `task_id`, shared by every agent on the work. A task
-  is open until its `task.status` fact says `completed` or `cancelled`.
+  verification actually run, open questions, next steps, and the task's `status`.
+  The latest checkpoint is what the next agent resumes from.
+- **Task.** A `project` plus a `task_id`, shared by every agent on the work. It is
+  `active` or `blocked` until a checkpoint says `status: completed` or
+  `cancelled` (a `task.status` fact counts too; the newest statement wins), and a
+  later checkpoint with next steps reopens it. An open task without any record for
+  two weeks is `dormant`: it leaves the list of work, keeps its checkpoint, and
+  wakes with the next record. Upkeep of the memory (category `maintenance`, such
+  as a corrected fact) wakes nothing, and silence never closes a task.
+- **Link.** What a record rests on (`because_of`) and what it puts out of date
+  (`replaces`), named by its author. A replaced event stays in the history, ranks
+  below current ones and points to the record that holds.
 - **Note.** A file an agent keeps on purpose (such as Claude's file memory),
   indexed section by section so every agent can recall it. Chronicle never writes
   to a note.
@@ -88,10 +96,47 @@ ID in the next assertion:
 {"slot": "project.status", "value": "paused", "kind": "decision", "supersedes": "<current-fact-id>"}
 ```
 
+A value that no longer holds and has no successor is taken out of its slot:
+
+```json
+{"slot": "project.status", "retire": true, "supersedes": "<current-fact-id>"}
+```
+
 Chronicle retains the old assertion and its evidence. Stale replacements fail
 with an actionable error. Current recall excludes superseded assertions; historical
 queries retain the event trail. Unstructured prose is never automatically promoted
 into a fact, and assumptions are not silently converted into verified knowledge.
+
+
+## Links between records
+
+A record can name older ones when it is written:
+
+```json
+{
+  "text": "Rotate logs daily",
+  "project": "demo",
+  "because_of": ["event:<the incident>"],
+  "replaces": ["event:<the weekly rotation decision>"]
+}
+```
+
+- `because_of`: this record rests on that one. It carries out that decision,
+  follows from that finding, or corrects that record in part. An event, a fact or
+  a note.
+- `replaces`: that event no longer holds as a whole. Recall ranks it lower with
+  `replaced_by`, the brief leaves it out of the decisions, and a replacement that is
+  itself replaced leads on to the record that holds. Only events: a fact is replaced
+  with `fact.supersedes`, in the same write when the old event holds a current fact.
+
+The first eight characters of an id are enough when they are unique. A link to
+nothing is refused and nothing is written. Two relations need no naming: a fact
+that took another's place, and an id that a record's own words mention. Chronicle
+guesses no others: what is merely similar is not linked.
+
+`get_memory(ids)` shows a record's direct links; `trace="why"` follows them back to
+the reasons and `trace="effect"` forward to what came of it. If a replacement was a
+mistake, mark it stale in the Atlas: what it replaced holds again.
 
 
 ## One name per project, domain and agent

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from max_chronicle import service
+from max_chronicle.recall import query_memory
 from max_chronicle.store import config_from_manifest, open_connection
 
 
@@ -397,3 +398,32 @@ def test_two_mcp_clients_share_handoff_and_keep_distinct_sessions(chronicle_sand
                 assert full["items"][0]["checkpoint"]["goal"] == "Ship recall"
 
     asyncio.run(run())
+
+
+def test_a_fact_retires_without_a_successor(loaded_manifest) -> None:
+    config = config_from_manifest(loaded_manifest)
+    scope = {"agent": "agent-a", "domain": "global", "project": "alpha"}
+    first = service.record_event(loaded_manifest, scope | {
+        "text": "Render on the rented pod", "fact": {"slot": "render.host", "value": "pod", "kind": "decision"}})
+
+    for wrong in ({"slot": "render.host", "retire": True},  # which value?
+                  {"slot": "render.host", "retire": True, "value": "x", "kind": "decision", "supersedes": first["fact_id"]},
+                  {"slot": "render.host", "value": "x"}):  # of which kind?
+        with pytest.raises(ValueError):
+            service.record_event(loaded_manifest, scope | {"text": "Wrong", "fact": wrong})
+
+    gone = service.record_event(loaded_manifest, scope | {
+        "text": "The pod was returned, rendering is over",
+        "fact": {"slot": "render.host", "retire": True, "supersedes": first["fact_id"]}})
+
+    with open_connection(config) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM current_facts").fetchone()[0] == 0
+        assert connection.execute("SELECT operation, reason FROM fact_transactions ORDER BY id DESC").fetchone()[0] == "retire"
+        assert connection.execute("SELECT COUNT(*) FROM fact_supersessions").fetchone()[0] == 0
+    assert gone["fact_id"] == first["fact_id"]
+    found = {hit["event_id"] for hit in query_memory(loaded_manifest, query="rendering pod", project="alpha")["results"]}
+    assert found == {first["id"], gone["id"]}  # both stay in the history
+
+    again = service.record_event(loaded_manifest, scope | {
+        "text": "Render at home", "fact": {"slot": "render.host", "value": "home", "kind": "decision"}})
+    assert again["fact_id"] != first["fact_id"]  # an empty slot takes a new value without supersedes

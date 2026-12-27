@@ -118,15 +118,17 @@ def test_health_shows_the_process_and_live_answers_without_the_database(chronicl
     runtime["dump_signal"] = "SIGUSR1"
     server = build_server(manifest_path=chronicle_sandbox.manifest_path, profile="chronicler")
 
-    with TestClient(server.streamable_http_app()) as client:
+    with TestClient(server.streamable_http_app(), base_url="http://127.0.0.1:8000") as client:
         health = client.get("/health").json()
         live = client.get("/health/live")
+        elsewhere = client.get("/health", headers={"host": "evil.example"}).json()
 
     assert health["stack_dump_signal"] == "SIGUSR1"
     assert set(health["loop"]) == {"lag_ms", "max_lag_ms_5m", "last_tick_age_s", "stalls"}
     assert health["writes"] == {"in_progress": 0, "waiting": 0}
     assert health["embedder"]["runs"] == 0
     assert live.status_code == 200 and live.json()["status"] == "ok"
+    assert set(elsewhere) == {"status", "db_ok", "uptime_s", "version"}  # up or not, and nothing about this machine
 
 
 def test_health_advertises_no_dump_signal_it_cannot_honour(chronicle_sandbox, runtime) -> None:

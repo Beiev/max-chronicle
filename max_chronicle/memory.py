@@ -11,11 +11,12 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from . import curation, links
 from .identity import UNKNOWN_AGENT, Registry, Scope, fold_sql
 from .store import config_from_manifest, guard_visibility, open_connection
 
@@ -47,10 +48,19 @@ class Checkpoint(BaseModel):
         max_length=20,
         description="Concrete steps for the next agent.",
     )
+    status: Literal["active", "blocked", "completed", "cancelled"] | None = Field(
+        default=None,
+        description="Where the task stands: active, blocked (waits for someone), completed (the goal is met) or "
+                    "cancelled. A completed or cancelled task leaves every brief until a later checkpoint reopens it.",
+    )
 
 
 class FactInput(BaseModel):
-    """An explicit scoped assertion; supersedes is an optimistic revision check."""
+    """An explicit scoped assertion; supersedes is an optimistic revision check.
+
+    With ``retire`` it takes the current value out of the slot and puts nothing
+    in its place: the rule no longer holds, or another slot says it.
+    """
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     slot: str = Field(
@@ -58,19 +68,36 @@ class FactInput(BaseModel):
         max_length=200,
         description="Stable knowledge key, e.g. project.status or deployment.target.",
     )
-    value: str = Field(
+    value: str | None = Field(
+        default=None,
         min_length=1,
         max_length=4000,
-        description="Asserted value of this knowledge key.",
+        description="Asserted value of this knowledge key; leave it out only with retire.",
     )
-    kind: Literal["observed", "decision", "assumption"] = Field(
-        description="Whether this is observed, chosen, or still an assumption."
+    kind: Literal["observed", "decision", "assumption"] | None = Field(
+        default=None,
+        description="Whether this is observed, chosen, or still an assumption; required with a value.",
     )
     supersedes: str | None = Field(
         default=None,
         max_length=128,
         description="Current fact ID being replaced; required when changing an existing value.",
     )
+    retire: bool = Field(
+        default=False,
+        description="Take the current value out of the slot without a new one: it no longer holds. Needs supersedes, "
+                    "no value; say in the event's text why. The event that set it stays in the history.",
+    )
+
+    @model_validator(mode="after")
+    def _complete(self) -> "FactInput":
+        if self.retire:
+            if self.value is not None or not self.supersedes:
+                raise ValueError("retire takes supersedes=<current fact ID> and no value")
+        elif self.value is None or self.kind is None:
+            raise ValueError('a fact needs a value and a kind, e.g. {"slot": "deploy.target", "value": "staging", '
+                             '"kind": "decision"}')
+        return self
 
 
 def _json(value: Any) -> str:
@@ -95,11 +122,23 @@ def validate_entry(entry: dict[str, Any]) -> None:
     if entry.get("checkpoint") is not None:
         if not entry.get("project") or not entry.get("task_id"):
             raise ValueError("checkpoint requires project and task_id")
-        entry["checkpoint"] = Checkpoint.model_validate(
-            entry["checkpoint"]
-        ).model_dump()
+        checkpoint = Checkpoint.model_validate(entry["checkpoint"]).model_dump()
+        if checkpoint["status"] is None:  # not said: absent, as before 0.34, so an old request keeps its hash
+            del checkpoint["status"]
+        entry["checkpoint"] = checkpoint
     if entry.get("fact") is not None:
-        entry["fact"] = FactInput.model_validate(entry["fact"]).model_dump()
+        fact = FactInput.model_validate(entry["fact"]).model_dump()
+        if not fact["retire"]:  # absent, as before 0.34, so an old request keeps its hash
+            del fact["retire"]
+        entry["fact"] = fact
+    for relation in links.RELATIONS:
+        named = entry.get(relation)
+        if named is None:
+            continue
+        if not isinstance(named, list) or not all(isinstance(item, str) and 0 < len(item.strip()) <= 200 for item in named):
+            raise ValueError(f"{relation} is a list of record ids, each event:<id>, fact:<id> or note:<id>")
+        if len(named) > links.MAX_LINKS:
+            raise ValueError(f"{relation} names at most {links.MAX_LINKS} records")
 
 
 _REQUEST_KEYS = (
@@ -123,7 +162,8 @@ def _request_input(entry: dict[str, Any]) -> dict[str, Any]:
     for key in ("project", "domain"):
         if entry.get(f"{key}_raw") is not None:
             material[key] = entry[f"{key}_raw"]
-    return material
+    # Only when given: a request from before 0.35 keeps its hash.
+    return material | {relation: entry[relation] for relation in links.RELATIONS if entry.get(relation)}
 
 
 # Part of every request hash since 0.13.0, so hashes 0.12.0 stored and hashes
@@ -270,6 +310,7 @@ def record_observation(
             guard_visibility(entry.get("memory_guard")),
         ),
     )
+    links.record(connection, entry, event_id, observation_id, now)
     return _observation(
         connection.execute(
             "SELECT * FROM event_observations WHERE id = ?", (observation_id,)
@@ -303,6 +344,7 @@ def _record_fact(connection, entry, episode_id, event_id, evidence, now, identit
     group = _json([entry.get("project"), entry.get("task_id")])
     actives = _active_facts(connection, entry, fact["slot"], identities)
     current = actives[0] if actives else None
+    retire = bool(fact.get("retire"))
     unchanged = (
         current is not None
         and current["value_key"] == fact["value"]
@@ -341,10 +383,10 @@ def _record_fact(connection, entry, episode_id, event_id, evidence, now, identit
     )
     tx = connection.execute(
         """INSERT INTO fact_transactions(domain,operation,actor,episode_id,recorded_at_utc,reason)
-        VALUES (?,'record_episode',?,?,?,?)""",
-        (entry["domain"], entry.get("agent"), episode_id, now, entry.get("why")),
+        VALUES (?,?,?,?,?,?)""",
+        (entry["domain"], "retire" if retire else "record_episode", entry.get("agent"), episode_id, now, entry.get("why")),
     ).lastrowid
-    fact_id = current["id"] if unchanged else str(uuid.uuid4())
+    fact_id = current["id"] if unchanged or retire else str(uuid.uuid4())
     replaced = current is not None and not unchanged
     # Replacing the newest value settles the slot: values that other spellings
     # of its names held, as separate slots before the registry, retire with it.
@@ -356,7 +398,14 @@ def _record_fact(connection, entry, episode_id, event_id, evidence, now, identit
             "UPDATE facts SET status='retired', expired_at_utc=?, valid_to_utc=?, expired_tx_id=? WHERE id=?",
             (now, now, tx, old["id"]),
         )
-    if not unchanged:
+    if retire:
+        for old in actives:
+            connection.execute(
+                """INSERT INTO fact_mutation_log(domain,action,fact_id,previous_fact_id,tx_id,reason,recorded_at_utc)
+                VALUES (?,'retire',?,NULL,?,?,?)""",
+                (entry["domain"], old["id"], tx, entry["text"], now),
+            )
+    elif not unchanged:
         connection.execute(
             """INSERT INTO facts(id,domain,project,task_id,kind,event_id,observation_id,fact_text,fact_hash,
             recorded_at_utc,valid_from_utc,valid_from_precision,created_tx_id,slot_key,value_key,cardinality,
@@ -400,7 +449,7 @@ def _record_fact(connection, entry, episode_id, event_id, evidence, now, identit
                 now,
             ),
         )
-    for other in merged:
+    for other in [] if retire else merged:
         connection.execute(
             "INSERT INTO fact_supersessions(old_fact_id,new_fact_id,reason,tx_id) VALUES (?,?,'merge',?)",
             (other["id"], fact_id, tx),
@@ -422,6 +471,15 @@ FACT_SCOPE = ("event_id", "kind", "observation_id", "project", "task_id")
 OPEN_TASK_LIMIT = 5
 OPEN_TASK_NEXT_STEPS = 3  # enough to choose a task; its own scope returns the full checkpoint
 CLOSED_TASK_STATUSES = ("completed", "cancelled")
+OPEN_TASK_STATES = ("active", "blocked")
+# A task nobody touched for this long is asleep, not open: it leaves the brief,
+# keeps its checkpoint, and wakes with the next record. Silence never closes it.
+DORMANT_AFTER_DAYS = 14
+# Upkeep of the memory itself (a fact corrected, a record tidied) is not work on the task.
+UPKEEP_CATEGORY = "maintenance"
+# What agents wrote in task.status facts before the checkpoint had a status.
+_STATUS_WORDS = {"done": "completed", "closed": "completed", "finished": "completed", "canceled": "cancelled",
+                 "dropped": "cancelled", "waiting": "blocked", "paused": "blocked"}
 _CURSOR_ERROR = "Invalid cursor or cursor belongs to another scope"
 
 
@@ -452,26 +510,35 @@ def _scope_filter(scope: Scope) -> tuple[str, tuple]:
     return where + " AND e.visibility != 'raw_only' AND o.visibility != 'raw_only'", params
 
 
+def task_states(
+    connection, identities: Registry, *, domain: str | None = None, project: str | None = None,
+    now: datetime | None = None,
+) -> list[dict]:
+    """Every task in scope that has a checkpoint, latest activity first, with where it stands.
+
+    ``state`` is active, blocked, dormant, completed or cancelled. The newest
+    statement counts: a checkpoint's own ``status`` or a visible ``task.status``
+    fact in any domain (a quarantined one does not). A later checkpoint that
+    names next steps reopens a closed task. An open task without any record for
+    DORMANT_AFTER_DAYS is dormant; a record of category maintenance does not count. A task is one project and task id under any
+    of their spellings (FR-14).
+    """
+    return _task_states(connection, identities, identities.scope(domain=domain, project=project), now)
+
+
 def open_tasks(
     connection, identities: Registry, *, domain: str | None = None, project: str | None = None,
-    limit: int = OPEN_TASK_LIMIT,
+    limit: int = OPEN_TASK_LIMIT, now: datetime | None = None,
 ) -> list[dict]:
-    """The open tasks in scope, newest checkpoint first (FR-12)."""
-    return _open_tasks(connection, identities, identities.scope(domain=domain, project=project), limit)
+    """The tasks at work in scope, active or blocked, latest first (FR-12)."""
+    states = task_states(connection, identities, domain=domain, project=project, now=now)
+    return [task for task in states if task["state"] in OPEN_TASK_STATES][:limit]
 
 
-def _open_tasks(connection, identities: Registry, scope: Scope, limit: int) -> list[dict]:
-    """The latest checkpoint of each task in scope whose task.status is not closed (FR-12).
-
-    A task is one project and task id under any of their spellings (FR-14).
-    Its status is its newest visible task.status fact in any domain: a
-    quarantined completion does not close it, and a later reopening wins.
-    """
+def _task_states(connection, identities: Registry, scope: Scope, now: datetime | None) -> list[dict]:
     where, params = _scope_filter(scope)
     project_sql, project_params = identities.project_sql("o.project")
-    fact_project_sql, fact_project_params = identities.project_sql("f.project")
-    closed = ",".join("?" for _ in CLOSED_TASK_STATUSES)
-    rows = connection.execute(
+    latest = connection.execute(
         """SELECT * FROM (
             SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.task_project, s.task_key ORDER BY s.seq DESC) AS latest
             FROM (
@@ -480,26 +547,51 @@ def _open_tasks(connection, identities: Registry, scope: Scope, limit: int) -> l
                 WHERE """ + where + """ AND o.task_id IS NOT NULL
                   AND json_type(o.payload_json,'$.checkpoint')='object'
             ) AS s
-        ) AS c WHERE latest = 1 AND COALESCE((
-            SELECT lower(trim(f.value_key)) FROM current_facts f
-            JOIN events fe ON fe.id=f.event_id
-            WHERE f.slot_key='task.status'
-              AND """ + fact_project_sql + """ IS c.task_project
-              AND """ + fold_sql("f.task_id") + """ = c.task_key
-              AND fe.visibility != 'raw_only'
-            ORDER BY f.recorded_at_utc DESC, f.id DESC LIMIT 1
-        ), '') NOT IN (""" + closed + """)
-        ORDER BY seq DESC LIMIT ?""",
-        (*project_params, *params, *fact_project_params, *CLOSED_TASK_STATUSES, limit),
-    ).fetchall()
+        ) WHERE latest = 1""", (*project_params, *params)).fetchall()
+    if not latest:
+        return []
+    touched = {(row[0], row[1]): row[2] for row in connection.execute(
+        "SELECT " + project_sql + " AS task_project, " + fold_sql("o.task_id") + " AS task_key, MAX(o.recorded_at_utc) "
+        "FROM event_observations o JOIN events e ON e.id=o.event_id WHERE " + where + " AND o.task_id IS NOT NULL "
+        "AND COALESCE(e.category, '') != ? GROUP BY task_project, task_key", (*project_params, *params, UPKEEP_CATEGORY))}
+    said: dict[tuple, tuple[str, str]] = {}  # task -> (when, status), the newest statement
+    for row in connection.execute(
+        "SELECT " + project_sql + " AS task_project, " + fold_sql("o.task_id") + " AS task_key, o.recorded_at_utc, "
+        "json_extract(o.payload_json,'$.checkpoint.status') FROM event_observations o JOIN events e ON e.id=o.event_id "
+        "WHERE " + where + " AND json_extract(o.payload_json,'$.checkpoint.status') IS NOT NULL ORDER BY o.seq",
+        (*project_params, *params),
+    ):
+        said[row[0], row[1]] = (row[2], row[3])
+    fact_project_sql, fact_project_params = identities.project_sql("f.project")
+    for row in connection.execute(
+        "SELECT " + fact_project_sql + " AS task_project, " + fold_sql("f.task_id") + " AS task_key, f.recorded_at_utc, "
+        "lower(trim(f.value_key)) FROM current_facts f JOIN events fe ON fe.id=f.event_id "
+        "WHERE f.slot_key='task.status' AND fe.visibility != 'raw_only' ORDER BY f.recorded_at_utc, f.id",
+        fact_project_params,
+    ):
+        key = (row[0], row[1])
+        if key not in said or said[key][0] <= row[2]:
+            said[key] = (row[2], _STATUS_WORDS.get(row[3], row[3]))
+    asleep_since = ((now or datetime.now(timezone.utc)) - timedelta(days=DORMANT_AFTER_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     tasks = []
-    for row in rows:
+    for row in latest:
+        key = (row["task_project"], row["task_key"])
         observation = _observation(row)
         checkpoint = observation["checkpoint"]
+        next_steps = checkpoint.get("next_steps") or []
+        when, status = said.get(key, ("", "active"))
+        last = max(touched.get(key, ""), observation["recorded_at_utc"])
+        if status in CLOSED_TASK_STATUSES and not (observation["recorded_at_utc"] > when and next_steps):
+            state = status
+        elif last < asleep_since:
+            state = "dormant"
+        else:
+            state = "blocked" if status == "blocked" else "active"
         tasks.append({
             key: observation[key] for key in ("project", "task_id", "agent", "recorded_at_utc", "event_id")
         } | {"project": identities.project(observation["project"]), "goal": checkpoint.get("goal"),
-             "next_steps": checkpoint.get("next_steps", [])[:OPEN_TASK_NEXT_STEPS]})
+             "next_steps": next_steps[:OPEN_TASK_NEXT_STEPS], "state": state, "last_activity_utc": last})
+    tasks.sort(key=lambda task: task["last_activity_utc"], reverse=True)
     return tasks
 
 
@@ -568,24 +660,34 @@ def task_context(
                 + " AND json_type(o.payload_json,'$.checkpoint')='object' ORDER BY o.seq DESC LIMIT 1",
                 params,
             ).fetchone()
-        open_tasks = None if scope.task_id else _open_tasks(connection, identities, scope, OPEN_TASK_LIMIT)
+        open_tasks = None if scope.task_id else [
+            task for task in _task_states(connection, identities, scope, None) if task["state"] in OPEN_TASK_STATES
+        ][:OPEN_TASK_LIMIT]
+        marks = curation.marks(connection)
         facts = connection.execute(
             """SELECT f.* FROM current_facts f JOIN events e ON e.id=f.event_id
             WHERE """ + fact_where + """
             AND e.visibility != 'raw_only'
-            ORDER BY f.recorded_at_utc DESC,f.id LIMIT ?""",
+            ORDER BY """ + ("(f.task_id IS NULL)," if scope.task_id else "") + """f.recorded_at_utc DESC,f.id LIMIT ?""",
             (*fact_params, limit + 1),
         ).fetchall()
+    def marked(event_id: str | None) -> dict[str, Any]:
+        """What no longer holds says so here too, not only in the brief."""
+        labels = marks.labels(f"event:{event_id}")
+        return ({"stale": True} if "stale" in labels else {}) | (
+            {"replaced_by": labels["replaced_by"]} if "replaced_by" in labels else {})
+
+    checkpoint = _observation(checkpoint_row) if checkpoint_row else None
     context = {
         "project": scope.project,
         "task_id": scope.task_id,
-        "checkpoint": _observation(checkpoint_row) if checkpoint_row else None,
+        "checkpoint": checkpoint | marked(checkpoint["event_id"]) if checkpoint else None,
         "changes": [
             {
                 key: value
                 for key, value in _observation(row).items()
                 if key != "checkpoint"
-            }
+            } | marked(row["event_id"])
             for row in rows
         ],
         "has_more": more,
@@ -600,7 +702,9 @@ def task_context(
                 "value": f["value_key"],
                 "text": f["fact_text"],
                 "agent": f["attributed_to"],
+                "recorded_at_utc": f["recorded_at_utc"],
                 **{key: f[key] for key in FACT_SCOPE},
+                **marked(f["event_id"]),
             }
             for f in facts[:limit]
         ],

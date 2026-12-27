@@ -860,10 +860,36 @@ async function main() {
   const search = $("search"), input = /** @type {HTMLInputElement} */ ($("search-input")), results = $("search-results");
   const haystack = nodes.map((_, i) => graph.title(i).toLowerCase());
   const kindWeight = { project: 4, task: 3, fact: 2.5, note: 1.6, event: 1 };
-  let found = /** @type {number[]} */ ([]), cursor = 0;
+  const SEARCH_WAIT_MS = 200;
+  let found = /** @type {number[]} */ ([]), cursor = 0, searchTimer = 0;
+  /** What the memory itself answered, by star: the passage, and what matched. @type {Map<number, { text: string, match: string }>} */
+  let answers = new Map();
   function openSearch() { search.hidden = false; input.value = ""; runSearch(); input.focus(); }
-  function closeSearch() { search.hidden = true; }
-  function runSearch() {
+  function closeSearch() { search.hidden = true; clearTimeout(searchTimer); }
+  /** The titles on the map answer at once; the memory, asked by words and meaning, a moment later. */
+  function typed() {
+    clearTimeout(searchTimer);
+    answers = new Map();
+    const wanted = input.value.trim();
+    runSearch(wanted ? "Asking the memory…" : "");
+    if (wanted) searchTimer = window.setTimeout(() => ask(wanted), SEARCH_WAIT_MS);
+  }
+  /** @param {string} wanted */
+  async function ask(wanted) {
+    let reply = null;
+    try {
+      const response = await fetch(`/ui/api/search?q=${encodeURIComponent(wanted)}`);
+      if (response.ok) reply = await response.json();
+    } catch { /* the titles are still there */ }
+    if (search.hidden || input.value.trim() !== wanted) return; // the question has changed
+    for (const hit of reply ? reply.hits : []) {
+      const star = graph.byId.get(hit.id);
+      if (star !== undefined && !graph.gone[star]) answers.set(star, hit);
+    }
+    runSearch(reply ? "Nothing in the memory answers that. Try other words." : "The memory did not answer: only titles were searched.");
+  }
+  /** @param {string} silence what to say when nothing is found */
+  function runSearch(silence = "") {
     const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) {
       found = [...graph.projectNode.values()].sort((a, b) => (nodes[b].u || 0) - (nodes[a].u || 0)).slice(0, 12);
@@ -875,15 +901,22 @@ async function main() {
         const weight = kindWeight[/** @type {keyof typeof kindWeight} */ (nodes[i].k)] - (graph.routine(i) ? 0.8 : 0);
         scored.push([i, weight + (text.startsWith(words[0]) ? 2 : 0) + (nodes[i].u || 0) / (graph.span1 || 1)]);
       }
-      found = scored.sort((a, b) => b[1] - a[1]).slice(0, 30).map((s) => s[0]);
+      const titled = scored.sort((a, b) => b[1] - a[1]).map((s) => s[0]);
+      // A project or a task named in full is what the person means; then what the memory answered; then other titles.
+      const places = titled.filter((i) => nodes[i].k === "project" || nodes[i].k === "task").slice(0, 4);
+      found = [...new Set([...places, ...answers.keys(), ...titled])].slice(0, 30);
     }
+    $("search-empty").textContent = found.length ? "" : silence;
     cursor = 0;
     results.replaceChildren(...found.map((i, k) => {
       const li = el("li", k === cursor ? "on" : "");
       const dot = el("span", "dot");
       dot.style.background = graph.colorOf(nodes[i].p);
-      const label = el("span", "label");
-      const text = graph.title(i);
+      const label = el("span", answers.has(i) ? "label said" : "label");
+      const answer = answers.get(i);
+      // An answer is a passage; a note's own title says where it stands.
+      const text = !answer?.text ? graph.title(i) : nodes[i].k === "note" ? `${graph.title(i)} — ${answer.text}` : answer.text;
+      if (answer) li.title = `${graph.title(i)}\n${answer.match}`;
       const at = words.length ? text.toLowerCase().indexOf(words[0]) : -1;
       if (at >= 0) label.append(text.slice(0, at), el("mark", "", text.slice(at, at + words[0].length)), text.slice(at + words[0].length));
       else label.textContent = text;
@@ -898,7 +931,7 @@ async function main() {
     [...results.children].forEach((li, k) => li.classList.toggle("on", k === cursor));
     results.children[cursor]?.scrollIntoView({ block: "nearest" });
   }
-  input.addEventListener("input", runSearch);
+  input.addEventListener("input", typed);
   input.addEventListener("keydown", (event) => {
     if (event.key === "ArrowDown") { cursor = Math.min(cursor + 1, found.length - 1); markCursor(); event.preventDefault(); }
     else if (event.key === "ArrowUp") { cursor = Math.max(cursor - 1, 0); markCursor(); event.preventDefault(); }

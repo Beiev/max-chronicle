@@ -40,10 +40,11 @@ from typing import Any
 import zlib
 
 from . import curation
-from .agent_surface import get_items, gist
+from .agent_surface import get_items, gist, index_view
 from .brief import _read_only
 from .embeddings import active_profile
 from .memory import open_tasks
+from .recall import query_memory
 from .redaction import redact, redact_value
 from .service import _UNREDACTED_ENTRY_KEYS
 from .store import config_from_manifest
@@ -89,7 +90,7 @@ _VISIBLE = f"e.visibility != 'raw_only' AND o.visibility != 'raw_only' AND {_NOT
 _SHOWN_EVENT = ("e.visibility != 'raw_only' AND EXISTS (SELECT 1 FROM event_observations o "
                 f"WHERE o.event_id = e.id AND o.visibility != 'raw_only') AND {_NOT_ATLAS}")
 # Identifiers and paths of a record: never free text, so never redacted (as when it was written).
-_ITEM_IDENTIFIERS = _UNREDACTED_ENTRY_KEYS | {"path", "event_id", "observation_id", "pinned", "stale"}
+_ITEM_IDENTIFIERS = _UNREDACTED_ENTRY_KEYS | {"path", "event_id", "observation_id", "pinned", "stale", "replaced_by"}
 
 try:
     _dot = math.sumprod  # Python 3.12+: one C loop per pair
@@ -754,6 +755,27 @@ def _copy_label(connection, target: str) -> str | None:
         row = connection.execute("SELECT title FROM documents WHERE id = ? AND deleted_at_utc IS NULL",
                                  (key,)).fetchone()
     return None if row is None else _label(row[0])
+
+
+SEARCH_HITS = 24
+SEARCH_MAX_CHARS = 400  # of a query: a person types words, not a document
+
+
+def search_payload(manifest: dict[str, Any], query: str) -> dict[str, Any]:
+    """What the memory holds on *query*, as the map knows it: the same recall an agent gets.
+
+    Each hit names its star and says the passage that answers, redacted again on the way out.
+    """
+    text = " ".join(query.split())[:SEARCH_MAX_CHARS]
+    if not text:
+        return {"hits": [], "weak": False}
+    view = index_view(query_memory(manifest, query=text, limit=SEARCH_HITS), limit=SEARCH_HITS)
+    hits = []
+    for hit in view["results"]:
+        kind, _, key = hit["id"].partition(":")
+        hits.append({"id": f"{'n' if kind == 'note' else 'e'}:{key}", "text": redact(hit.get("text") or "").text,
+                     "match": hit["match"]})
+    return {"hits": hits, "weak": view["no_confident_match"]}
 
 
 def item_payload(manifest: dict[str, Any], identifier: str) -> dict[str, Any] | None:

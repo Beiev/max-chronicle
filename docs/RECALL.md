@@ -5,12 +5,15 @@ what never gets stored, and how to measure recall on your own corpus.
 
 ## Channels and ranking
 
-- **Lexical:** SQLite FTS5/BM25 over event text and why, and over explicit
-  current fact values. Queries drop function words (English, Russian,
-  Ukrainian) but keep negations, keep every Unicode letter, and fold ё into е on
-  both sides. Evidence must contain every remaining term; when no event or fact
-  does, recall retries with word stems, keeps only events holding two thirds of
-  the terms, and returns `relaxed: true` because that match is weaker.
+- **Words:** SQLite FTS5 over event text, why and checkpoints, over explicit
+  current fact values and over notes. A record is found when it holds *any* term
+  of the query and is judged by the share it holds, a rare term counting for
+  more than a common one: nobody has to guess the exact words of a record. At
+  least a third is needed when the words are all that speaks for it. Queries
+  drop function words (English, Russian, Ukrainian) but keep negations, keep
+  every Unicode letter, fold ё into е on both sides, and match other inflections
+  of a word; a compound name (`ACME_fall_5looks`) also counts, for less, when the
+  text holds its words apart.
 - **Vector:** optional local index built through Ollama. The default model is
   `qwen3-embedding:0.6b` (multilingual; `ollama pull qwen3-embedding:0.6b`).
   `CHRONICLE_EMBED_MODEL` selects another; `nomic-embed-text` keeps an index
@@ -28,18 +31,35 @@ what never gets stored, and how to measure recall on your own corpus.
   The capture and the server's background sweep call Ollama only when an event
   lacks a vector; a vector of another dimension is replaced by the next run that
   has one to embed. `chronicle embed-backfill` always checks the dimension.
+- **One scale:** events and notes are ranked together by
+  `similarity + 0.3 × share of the query's words + 0.05 × BM25 (relative to the
+  best)`, with a small preference for a project's own notes over shared ones
+  (`max_chronicle/ranking.py`). The score is absolute: it compares between
+  records and between queries.
 - **Recency:** breaks ties between equally relevant candidates; it never supplies
   or promotes unrelated answers.
-- **Confidence:** `no_confident_match: true`, with a `hint`, when no result holds
-  every query term or reaches the model's confident similarity (`0.6` for
-  `qwen3-embedding:0.6b`; none for `nomic-embed-text`, whose similarity does not
-  tell related from unrelated text). The results are still returned as leads.
-  `CHRONICLE_VECTOR_CONFIDENT_SIMILARITY` overrides the floor.
+- **Confidence:** `no_confident_match: true`, with a `hint`, when for no result
+  the similarity and the share of words together reach `0.82`. The results are
+  still returned as leads. `CHRONICLE_VECTOR_CONFIDENT_SIMILARITY` overrides the
+  floor. `nomic-embed-text` tells related from unrelated text too poorly for
+  this: there only the words count.
+- **Replaced facts:** an event whose fact was replaced is left out, what it says
+  is no longer so. One whose fact was retired without a successor stays.
 - **Threshold:** a candidate found only by the vector channel needs a cosine
   similarity of at least the model's floor: `0.5` for Qwen3, `0.65` for
   `nomic-embed-text`. `CHRONICLE_VECTOR_MIN_SIMILARITY` overrides it. Evaluate
-  it on your own corpus with `chronicle eval`; cosine and reciprocal-rank scores
-  are not confidence values.
+  it on your own corpus with `chronicle eval`; a cosine alone is not a
+  confidence value.
+
+## What an agent gets
+
+`query_memory` returns one list, best first. Each hit says what the record is
+(id, date, project, task, author, category), gives the passage that holds most
+of the query (with `from: why` or `from: checkpoint` when it stands there), and
+`match`: which words of the query it holds and how close its meaning is.
+`more: true` says that `get_memory(ids)` has more text; `pinned` and `stale` are
+the operator's marks; `replaced_by` names the record that holds instead, and the
+replaced one ranks lower. The Atlas search asks the same recall.
 
 ## How much stands behind a hit
 

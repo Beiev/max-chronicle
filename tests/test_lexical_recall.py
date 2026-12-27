@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 import shutil
 
 import pytest
 
-from max_chronicle import embeddings, recall, service, store
+from max_chronicle import embeddings, service
 from max_chronicle.config import MIGRATIONS_DIR, default_config
 from max_chronicle.db import apply_migrations, connect
-from max_chronicle.lexical import covers, query_terms, relaxed_query, strict_query
-from max_chronicle.store import config_from_manifest, search_events, search_fact_events
+from max_chronicle.lexical import (
+    any_query,
+    coverage,
+    excerpt,
+    padded_text,
+    query_forms,
+    query_terms,
+    strict_query,
+    term_weights,
+)
+from max_chronicle.store import config_from_manifest, search_events
 
 
 @pytest.mark.parametrize(
@@ -49,27 +58,58 @@ def test_query_terms_keep_content_words_only(query: str, terms: list[str]) -> No
     assert query_terms(query) == terms
 
 
-def test_strict_needs_every_term_and_relaxed_matches_stems() -> None:
+def test_strict_needs_every_term_and_any_matches_stems_and_parts_of_a_name() -> None:
     terms = ["отказались", "api", "gpt-image-2"]
 
     assert strict_query(terms) == '"отказались" AND "api" AND "gpt-image-2"'
-    assert relaxed_query(terms) == '"отказали"* OR "api" OR "gpt-image-2"'
+    assert any_query(query_forms(" ".join(terms))) == '"отказали"* OR "api" OR "gpt image 2" OR "gpt" OR "imag"*'
+    assert any_query(query_forms("station rendering deliveries")) == '"station"* OR "render"* OR "deliver"*'
 
 
-def test_relaxed_evidence_must_cover_two_thirds_of_the_terms() -> None:
-    terms = query_terms("какой фреймворк выбрали для внутреннего API")  # 4 terms, 3 needed
+def _covered(query: str, text: str) -> float:
+    forms = query_forms(query)
+    return coverage(forms, [1.0] * len(forms), padded_text(text))[0]
 
-    assert covers(terms, "Выбрали FastAPI для внутреннего API вместо Flask.")
-    assert not covers(terms, "Выбрали Linear для задач.")
-    assert covers(["перешли", "linear"], "Перешли с Jira на Linear.")
+
+def test_coverage_is_the_share_of_the_query_a_text_holds() -> None:
+    query = "какой фреймворк выбрали для внутреннего API"  # 4 terms
+
+    assert _covered(query, "Выбрали FastAPI для внутреннего API вместо Flask.") == 0.75
+    assert _covered(query, "Выбрали Linear для задач.") == 0.25
+    assert _covered("найм брак", "Нанимаем после брака: наймем двоих.") == 1.0  # a four-letter word inflects too
+    assert _covered("the only", "") == 0.0
+
+
+def test_a_rare_word_counts_for_more_than_a_common_one() -> None:
+    forms = query_forms("deploy quasar")
+    weights = term_weights([900, 1], 1000)
+
+    assert coverage(forms, weights, padded_text("deploy"))[0] < 0.2 < 0.8 < coverage(forms, weights, padded_text("quasar"))[0]
+
+
+def test_words_of_a_compound_name_count_in_part() -> None:
+    assert _covered("ACME_fall_5looks", "the ACME_fall_5looks order") == 1.0
+    assert 0.4 < _covered("ACME_fall_5looks", "five ACME creatives for fall") < 0.7
 
 
 def test_coverage_reads_words_as_the_index_does() -> None:
-    assert covers(query_terms("dropped gpt_image_2"), "We dropped gpt-image-2 in July.")
-    assert covers(query_terms("cafe menu"), "Café menu updated.")
-    assert covers(query_terms("straße plan"), "Straße plan approved.")
-    assert not covers(query_terms("gpt-image dropped today"), "We dropped the gptimage model.")
-    assert not covers(query_terms("viet budget missing"), "Việt budget")  # two accents stay
+    assert _covered("dropped gpt_image_2", "We dropped gpt-image-2 in July.") == 1.0
+    assert _covered("cafe menu", "Café menu updated.") == 1.0
+    assert _covered("straße plan", "Straße plan approved.") == 1.0
+    assert _covered("viet", "Việt budget") == 0.0  # two accents stay
+
+
+def test_an_excerpt_shows_the_passage_that_answers() -> None:
+    text = "Opening words about nothing much. " * 20 + "The vacancy for QC pays 300 a month. " + "Closing words. " * 20
+    forms = query_forms("vacancy QC")
+
+    passage, was_cut = excerpt(forms, [1.0, 1.0], text, 120)
+
+    assert "vacancy for QC pays" in passage and was_cut and len(passage) <= 120
+    assert passage.startswith("…") and passage.endswith("…")
+    assert excerpt(forms, [1.0, 1.0], "Short  text\nhere", 120) == ("Short text here", False)
+    assert excerpt(forms, [1.0, 1.0], "word " * 60, 40)[0].startswith("word word")  # nothing found: the beginning
+    assert excerpt(forms, [1.0, 1.0], None, 40) == (None, False)
 
 
 @pytest.fixture()
@@ -126,111 +166,77 @@ def test_fact_values_are_folded_too(loaded_manifest, lexical_only) -> None:
         fact={"slot": "reporting", "value": "Отчётность ведём в SQLite", "kind": "decision"},
     )
 
-    assert search_fact_events(config_from_manifest(loaded_manifest), query="отчетность") == [event_id]
+    found = service.query_memory(loaded_manifest, query="отчетность")
+
+    assert [hit["event_id"] for hit in found["results"]] == [event_id]
 
 
-def test_recall_flags_a_relaxed_match(loaded_manifest, lexical_only) -> None:
-    event_id = _record(loaded_manifest, "Выбрали FastAPI для внутреннего API вместо Flask.")
+def test_a_bag_of_keywords_finds_a_record_that_holds_some_of_them(loaded_manifest, lexical_only) -> None:
+    _record(loaded_manifest, "Rendered the clips for the client.")
+    hiring = _record(loaded_manifest, "Вакансия контролёра качества (QC): отсмотр роликов, найм до 15 декабря.")
 
-    strict = service.query_memory(loaded_manifest, query="внутреннего API")
-    relaxed = service.query_memory(loaded_manifest, query="какой фреймворк выбрали для внутреннего API")
-    nothing = service.query_memory(loaded_manifest, query="какую базу данных выбрали для аналитики")
+    found = service.query_memory(loaded_manifest, query="QA QC вакансия отсмотр роликов брак найм")
 
-    assert [hit["event_id"] for hit in strict["results"]] == [event_id] and strict["relaxed"] is False
-    assert [hit["event_id"] for hit in relaxed["results"]] == [event_id] and relaxed["relaxed"] is True
-    assert nothing["results"] == [] and nothing["relaxed"] is False
+    assert [hit["event_id"] for hit in found["results"]] == [hiring]
+    assert found["results"][0]["channels"]["words"] == ["qc", "вакансия", "отсмотр", "роликов", "найм"]
 
 
-def test_a_strict_fact_match_keeps_recall_strict(loaded_manifest, lexical_only) -> None:
-    decided = _record(
-        loaded_manifest,
-        "Reporting decided.",
-        task_id="ship",
-        fact={"slot": "reporting", "value": "Отчётность ведём в SQLite и Grafana", "kind": "decision"},
-    )
-    _record(loaded_manifest, "Отчётность и SQLite обсудили на созвоне.")
-
-    result = service.query_memory(loaded_manifest, query="отчетность sqlite grafana")
-
-    assert [hit["event_id"] for hit in result["results"]] == [decided] and result["relaxed"] is False
-
-
-def _rare_term_corpus(manifest: dict) -> str:
-    """Rows holding one rare term outrank the one row holding most terms."""
-    for number in range(20):
-        _record(manifest, f"Alpha note {number}." if number % 2 else f"Beta note {number}.")
+def test_one_common_word_is_not_an_answer(loaded_manifest, lexical_only) -> None:
     for number in range(6):
-        _record(manifest, f"Gamma gamma gamma, sample {number}.")
-    return _record(manifest, "Alpha and beta agree.")
+        _record(loaded_manifest, f"Выбрали вариант {number}.")
+
+    assert service.query_memory(loaded_manifest, query="какую базу данных выбрали для аналитики")["results"] == []
 
 
-def test_relaxed_search_reads_past_rows_that_hold_one_rare_term(loaded_manifest, lexical_only) -> None:
-    target = _rare_term_corpus(loaded_manifest)
+def test_the_record_that_holds_most_of_the_query_comes_first(loaded_manifest, lexical_only) -> None:
+    for number in range(20):
+        _record(loaded_manifest, f"Alpha note {number}." if number % 2 else f"Beta note {number}.")
+    for number in range(6):
+        _record(loaded_manifest, f"Gamma gamma gamma, sample {number}.")
+    target = _record(loaded_manifest, "Alpha and gamma agree with beta.")
 
-    found = _found(loaded_manifest, "alpha beta gamma", limit=1, relaxed=True)
+    found = service.query_memory(loaded_manifest, query="alpha beta gamma", limit=1)
 
-    assert found == [target]
+    assert [hit["event_id"] for hit in found["results"]] == [target]
 
 
-def test_relaxed_pages_read_one_snapshot(loaded_manifest, lexical_only, monkeypatch) -> None:
-    target = _rare_term_corpus(loaded_manifest)
+CHECKPOINT = {"goal": "Ship the player", "completed": ["Wired the zeppelin decoder"],
+              "open_questions": ["Кто платит за хостинг?"], "next_steps": ["Ask about the quokka licence"]}
+
+
+def test_what_a_checkpoint_says_can_be_found(loaded_manifest, lexical_only) -> None:
+    event_id = _record(loaded_manifest, "Handoff.", task_id="player", checkpoint=CHECKPOINT)
+
+    for query in ("zeppelin decoder", "хостинг платит", "quokka licence"):
+        assert [hit["event_id"] for hit in service.query_memory(loaded_manifest, query=query)["results"]] == [event_id]
+    assert service.query_memory(loaded_manifest, query="next_steps completed")["results"] == []  # field names are not text
+
+
+def test_a_fact_is_found_by_its_slot(loaded_manifest, lexical_only) -> None:
+    event_id = _record(loaded_manifest, "Decided.", fact={"slot": "backup.retention", "value": "7 daily", "kind": "decision"})
+    _record(loaded_manifest, "Backup of the retention report.")
+
+    hit = service.query_memory(loaded_manifest, query="backup.retention")["results"][0]
+
+    assert hit["event_id"] == event_id and [fact["slot"] for fact in hit["facts"]] == ["backup.retention"]
+
+
+def test_the_checkpoint_index_covers_old_rows_and_goes_back(loaded_manifest, lexical_only) -> None:
+    event_id = _record(loaded_manifest, "Handoff ёлка.", task_id="player", checkpoint=CHECKPOINT)
     config = config_from_manifest(loaded_manifest)
-    original = store.open_connection
-    first_page: list[str] = []
+    down = (Path(MIGRATIONS_DIR) / "down" / "0019_checkpoint_fulltext.sql").read_text(encoding="utf-8")
+    up = (Path(MIGRATIONS_DIR) / "0019_checkpoint_fulltext.sql").read_text(encoding="utf-8")
 
-    class Cursor:
-        def __init__(self, cursor):
-            self.cursor = cursor
+    def matches(connection, words: str) -> list[str]:
+        return [row[0] for row in connection.execute("SELECT event_id FROM events_fts WHERE events_fts MATCH ?", (words,))]
 
-        def fetchall(self):
-            rows = self.cursor.fetchall()
-            if not first_page and rows and "rank" in rows[0].keys():
-                first_page.extend(row["id"] for row in rows)
-                # Another agent rewrites those rows before the next page is read.
-                with original(config) as writer, writer:
-                    writer.executemany("UPDATE events SET text = 'unrelated note' WHERE id = ?", [(i,) for i in first_page])
-            return rows
-
-    class Connection:
-        def __init__(self, connection):
-            self.connection = connection
-
-        def execute(self, *args, **kwargs):
-            return Cursor(self.connection.execute(*args, **kwargs))
-
-    @contextmanager
-    def interleaved(active_config):
-        with original(active_config) as connection:
-            yield Connection(connection)
-
-    monkeypatch.setattr(store, "open_connection", interleaved)
-
-    found = [hit["id"] for hit in store.search_events(config, query="alpha beta gamma", limit=1, relaxed=True)]
-
-    assert first_page and found == [target]
-
-
-def test_a_fact_recorded_after_the_pool_does_not_block_relaxed_recall(
-    loaded_manifest, lexical_only, monkeypatch
-) -> None:
-    target = _record(loaded_manifest, "Alpha and beta agree on the alternative.")
-    original = recall.fetch_recall_pool
-
-    def pool_then_fact(*args, **kwargs):
-        pool = original(*args, **kwargs)
-        _record(
-            loaded_manifest,
-            "Decision recorded.",
-            task_id="ship",
-            fact={"slot": "platform", "value": "alpha beta gamma", "kind": "decision"},
-        )
-        return pool
-
-    monkeypatch.setattr(recall, "fetch_recall_pool", pool_then_fact)
-
-    result = service.query_memory(loaded_manifest, query="alpha beta gamma")
-
-    assert [hit["event_id"] for hit in result["results"]] == [target] and result["relaxed"] is True
+    with closing(connect(config.db_path)) as connection, connection:
+        connection.executescript(down)
+        assert matches(connection, "zeppelin") == [] and matches(connection, "елка") == [event_id]
+        connection.execute("UPDATE events SET text = 'Handoff пёс' WHERE id = ?", (event_id,))
+        assert matches(connection, "пес") == [event_id]  # the triggers went back too
+        connection.executescript(up)
+        assert matches(connection, "zeppelin") == [event_id] and matches(connection, "пес") == [event_id]
 
 
 def test_the_migration_refolds_existing_rows(tmp_path) -> None:

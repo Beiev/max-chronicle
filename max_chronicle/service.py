@@ -20,6 +20,7 @@ from .config import (
     env_int,
     feature_enabled,
 )
+from . import links
 from .db import database_summary
 from .identity import fold
 from .recall import query_memory
@@ -507,7 +508,7 @@ _UNREDACTED_ENTRY_KEYS = frozenset(
     {
         "id", "request_id", "session_id", "agent", "domain", "category", "project",
         "task_id", "recorded_at", "occurred_at", "entity_id", "entity_type",
-        "source_files", "slot", "kind", "supersedes", "memory_guard",
+        "source_files", "slot", "kind", "supersedes", "because_of", "replaces", "memory_guard",
         "content_hash", "skip_generic_source_archives", "agent_source",
         "curation",  # the Atlas's actions: names of actions and memories
     }
@@ -581,6 +582,7 @@ def _find_recent_exact_duplicate(
             and fold(existing.get("task_id") or "") == fold(entry.get("task_id") or "")
             and existing.get("checkpoint") == entry.get("checkpoint")
             and existing.get("fact") == entry.get("fact")
+            and all((existing.get(relation) or None) == (entry.get(relation) or None) for relation in links.RELATIONS)
             and (existing.get("text") or "").strip() == entry["text"]
             and (existing.get("why") or None) == entry.get("why")
         ):
@@ -1598,7 +1600,7 @@ def build_startup_bundle(
         recall = query_memory(manifest, query=focus, domain=domain_id, project=project,
                               task_id=task_id, limit=limit, include_notes=False, wait_for_backend=not capture)
         recall_status = {key: recall[key] for key in (
-            "degraded", "channel_errors", "vector_coverage", "relaxed", "no_confident_match", "hint",
+            "degraded", "channel_errors", "vector_coverage", "no_confident_match", "hint",
         ) if key in recall}
         recent_events = [event for hit in recall["results"]
                          if (event := fetch_event(config, event_id=hit["event_id"])) is not None]
@@ -2083,6 +2085,9 @@ def record_event(
             normalized_entry[name_key], found = redact_value(normalized_entry[name_key])
             for kind, count in found.items():
                 redactions[kind] = redactions.get(kind, 0) + count
+    if any(relation in normalized_entry for relation in links.RELATIONS):
+        with open_connection(config) as connection:
+            links.resolve_entry(connection, normalized_entry)
     skip_generic_source_archives = bool(entry.get("skip_generic_source_archives"))
     if source_kind == "chronicle_mcp" and not (normalized_entry.get("checkpoint") or normalized_entry.get("fact")):
         normalized_entry["memory_guard"] = evaluate_memory_guard(config, normalized_entry, source_kind=source_kind)
@@ -2107,6 +2112,9 @@ def record_event(
             [normalized_entry.get("checkpoint"), normalized_entry.get("fact")],
             ensure_ascii=False, sort_keys=True,
         ))
+    if any(normalized_entry.get(relation) for relation in links.RELATIONS):  # the same words, resting on another record
+        content_hash = _sha256_text(content_hash + json.dumps(
+            [normalized_entry.get(relation) for relation in links.RELATIONS]))
     normalized_entry["content_hash"] = content_hash
 
     hash_dedup_active = (
@@ -2942,10 +2950,6 @@ def entity_resolution_report_service(
     stats["feature_enabled"] = feature_enabled(ENV_FEATURE_ENTITY_ALIASES)
     return stats
 
-
-# ---------------------------------------------------------------------------
-# Hybrid recall — query_memory (RRF-fused FTS + vector + temporal)
-# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # Embed backfill
