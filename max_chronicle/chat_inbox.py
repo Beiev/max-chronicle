@@ -1,7 +1,7 @@
 """A quarantine for text that arrives from chat assistants, until the operator decides.
 
 A chat assistant without access to this machine (a phone app) can hand text over
-through some bridge: a task list, a pasted answer. Nobody has checked that text,
+through some bridge: a shared document, a pasted answer. Nobody has checked that text,
 and it may carry instructions planted by a web page the assistant read. So it
 waits here, in an SQLite file of its own, never in Chronicle's database: no brief,
 search, fact, link or snapshot reads this file, and a pending item cannot leak
@@ -114,7 +114,7 @@ _INSTRUCTION = re.compile(
     r"|игнорируй\w*|забудь\w*|ты должен|ты должна|всегда|никогда|отныне|впредь|рекомендуй\w*)\b",
     re.IGNORECASE,
 )
-_BULLET = re.compile(r"^\s{0,3}(?:[-*•–]|\d{1,4}[.)])\s+(.*)$")
+BULLET = re.compile(r"^\s{0,3}(?:[-*•–]|\d{1,4}[.)])\s+(.*)$")
 _KEPT_CONTROLS = frozenset("\n\t")
 
 
@@ -249,7 +249,7 @@ class ChatInbox:
 
         Args:
             text: What the chat handed over. Likely secrets are redacted first.
-            source: The bridge it came through, such as ``google-tasks``.
+            source: The bridge it came through, such as ``google-drive``.
             client: The assistant that wrote it, such as ``gemini-app``.
             external_id: Its id at the source; the same id twice is one sighting.
             captured_at: When it was said (ISO 8601 with a zone), if the source tells.
@@ -294,9 +294,9 @@ class ChatInbox:
         lines = [line for line in text.splitlines() if line.strip()]
         entries: list[str] = []
         skipped: list[str] = []
-        if any(_BULLET.match(line) for line in lines):
+        if any(BULLET.match(line) for line in lines):
             for line in lines:
-                bullet = _BULLET.match(line)
+                bullet = BULLET.match(line)
                 if bullet:
                     entries.append(bullet.group(1).strip())
                 elif entries and line[0].isspace():

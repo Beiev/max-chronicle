@@ -30,7 +30,7 @@ def inbox(loaded_manifest) -> ChatInbox:
 
 
 def _add(inbox: ChatInbox, text: str = TEXT, **given) -> dict:
-    return inbox.add(text, **{"source": "google-tasks", "client": "gemini-app", **given})
+    return inbox.add(text, **{"source": "google-drive", "client": "gemini-app", **given})
 
 
 def _events(manifest: dict) -> list[sqlite3.Row]:
@@ -96,7 +96,7 @@ def test_a_rejected_item_stays_out_of_chronicle_and_does_not_come_back(loaded_ma
 
 
 def test_an_accepted_item_keeps_its_origin(loaded_manifest, inbox):
-    item = _add(inbox, external_id="task-1", captured_at="2026-03-01T12:00:00+01:00")["item"]
+    item = _add(inbox, external_id="doc-1", captured_at="2026-03-01T12:00:00+01:00")["item"]
     done = inbox.accept(item["id"][:8], loaded_manifest, by="operator", project=PROJECT, why="Choosing a car.")
     (event,) = _events(loaded_manifest)
     # The registry files the app under its agent; the name as given stays beside it and in the origin.
@@ -104,12 +104,12 @@ def test_an_accepted_item_keeps_its_origin(loaded_manifest, inbox):
     assert json.loads(event["payload_json"])["actor_raw"] == "gemini-app"
     assert event["written_by"] == "chronicle.chat_inbox"
     assert event["text"] == TEXT
-    assert event["why"] == ("Choosing a car. Said in a chat (gemini-app via google-tasks, 2026-03-01), "
+    assert event["why"] == ("Choosing a car. Said in a chat (gemini-app via google-drive, 2026-03-01), "
                             "accepted by operator.")
     origin = json.loads(event["payload_json"])["origin"]
     assert {key: origin[key] for key in ("inbox_item", "source", "client", "external_id", "captured_at", "edited",
                                          "accepted_by", "content_hash")} == {
-        "inbox_item": item["id"], "source": "google-tasks", "client": "gemini-app", "external_id": "task-1",
+        "inbox_item": item["id"], "source": "google-drive", "client": "gemini-app", "external_id": "doc-1",
         "captured_at": "2026-03-01T11:00:00Z", "edited": False, "accepted_by": "operator",
         "content_hash": item["content_hash"]}
     stored = inbox.get(item["id"])
@@ -128,14 +128,14 @@ def test_the_operators_wording_replaces_the_text_and_what_was_cut_stays_in_the_i
 
 
 def test_a_repeat_is_a_sighting_not_an_item(inbox):
-    first = _add(inbox, external_id="task-1")
+    first = _add(inbox, external_id="doc-1")
     assert first["result"] == "stored"
-    assert _add(inbox, external_id="task-1")["result"] == "known"  # a pull that ran again
-    spaced = _add(inbox, "  Prefers a hatchback\r\n with the   zanzibarite trim ", external_id="task-2")
+    assert _add(inbox, external_id="doc-1")["result"] == "known"  # a pull that ran again
+    spaced = _add(inbox, "  Prefers a hatchback\r\n with the   zanzibarite trim ", external_id="doc-2")
     assert (spaced["result"], spaced["item"]["id"]) == ("repeat", first["item"]["id"])
     assert _add(inbox, source="manual")["result"] == "repeat"
     (item,) = inbox.items()
-    assert [sighting["external_id"] for sighting in item["sightings"]] == ["task-1", "task-2", None]
+    assert [sighting["external_id"] for sighting in item["sightings"]] == ["doc-1", "doc-2", None]
     assert _add(inbox, "Another text")["result"] == "stored"
     assert inbox.counts() == {"pending": 2, "accepted": 0, "rejected": 0}
 

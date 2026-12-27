@@ -1,7 +1,7 @@
 # Text from chat assistants
 
 A chat assistant on a phone cannot reach a local Chronicle. It can hand text over
-through a bridge: a task it creates, an answer pasted into a file. That text is
+through a bridge: a document it writes to, an answer pasted into a file. That text is
 unchecked and may carry instructions from a page the assistant read, so it waits
 in a quarantine until the operator decides.
 
@@ -62,20 +62,47 @@ python -m max_chronicle.chat_profile preview
 
 `preview` prints the page exactly as it would be published.
 
-## Google Tasks and Google Docs
+## Google Docs
 
-`max_chronicle/chat_google.py` has the two steps for an assistant that writes to
-Google Tasks and reads Google Docs:
+`max_chronicle/chat_drive.py` carries text for an assistant that can write and
+read Google Docs:
 
-- `pull_tasks` stores every open task marked `#mem` in the quarantine, then
-  completes it. If completing fails, the next pull does it; nothing is stored
-  twice. The marker may stand first, last or in the notes: assistants move it.
-- `publish_profile` creates one Google Doc and afterwards replaces its whole
-  content when the approved lines changed. An edit made by hand is lost at the
-  next change. With the document deleted or in the trash, it stops with an error.
+```
+python -m max_chronicle.chat_drive pull
+python -m max_chronicle.chat_drive publish
+```
 
-The scopes are `tasks` and `drive.file`; the second one covers only files this app
-created, so the document must be created by the app, not by hand.
+- `pull` reads the inbox document, where the assistant adds one line per thought,
+  into the quarantine. It never writes to that document, and a line read before
+  is not new. All documents of that name which the account owns are read; one that
+  somebody else shared is not.
+- `publish` makes one document at the top of the Drive and afterwards replaces
+  its whole content when the approved lines changed. An edit made in it by hand
+  is lost at the next change, so the inbox must be another document. A document
+  it did not make is never touched; when its own was moved, renamed or deleted,
+  it stops.
 
-Not there yet: signing in to Google, a command and a schedule for the two steps.
-They are tested against a fake server, not against Google.
+Both go through [rclone](https://rclone.org/drive/) and a remote that the
+operator has set up and signed in to; Chronicle sees no access token. The
+manifest names it:
+
+```toml
+[chat_drive]
+remote = "chat-account:"
+inbox_document = "Chat inbox"
+profile_document = "About me"
+client = "gemini-app"
+rclone = "/opt/homebrew/bin/rclone"   # when it is not on the PATH of a scheduled run
+```
+
+A remote with the `drive` scope opens the whole Drive. What limits the bridge to
+its two documents is its code, not Google.
+
+The assistant needs an instruction, saved in its settings, such as: "When I say
+remember, add my thought as one new line at the end of the document Chat inbox on
+my Google Drive. If there is no such document, create it. Do not say that you
+remembered before the line is saved." It may still say so too early: with the
+document open beside the chat, the Gemini app for Mac only drafts the line until
+the operator accepts it.
+
+No schedule runs these commands yet.
