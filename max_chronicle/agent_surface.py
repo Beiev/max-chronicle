@@ -10,14 +10,16 @@ single agent's assertion, or an assumption. Ids carry their kind: ``event:<id>``
 ``note:<id>`` and ``fact:<id>`` (a brief prints fact ids); a bare id is an
 event, or else a fact. What the operator marked in the Atlas comes along:
 ``pinned`` (to the brief) and ``stale`` (out of date, ranked lower); a copy
-they hid is not there.
+they hid is not there. A record that a newer one replaces says ``replaced_by``.
+A full record comes with its links, and with the chain to its reasons or to
+what came of it when that is asked for.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from . import curation
+from . import curation, links
 from .lexical import Term, coverage, excerpt, padded_text, query_forms
 from .memory import FACT_SCOPE, event_provenance
 from .notes import read_note
@@ -26,7 +28,7 @@ from .store import config_from_manifest, fetch_event, open_connection
 GIST_CHARS = 240
 MATCH_WORDS = 6  # of the query's words a hit holds, named in its match
 MAX_GET_IDS = 20
-INDEX_NEXT = "get_memory(ids=[...]) returns the whole record."
+INDEX_NEXT = "get_memory(ids=[...]) returns the whole record and what it is linked to."
 
 
 def gist(text: str | None, limit: int = GIST_CHARS) -> tuple[str | None, bool]:
@@ -116,6 +118,7 @@ def _event_hit(hit: dict[str, Any], forms: list[Term], weights: list[float]) -> 
         "more": cut or None,
         "pinned": hit.get("pinned") or None,
         "stale": hit.get("stale") or None,
+        "replaced_by": hit.get("replaced_by") or None,
     }
     return {key: value for key, value in item.items() if value is not None}
 
@@ -229,6 +232,7 @@ def _event_item(config, event_id: str) -> dict[str, Any] | None:
     event = _visible_event(config, event_id)
     if event is None:
         return None
+    event = {key: value for key, value in event.items() if key not in links.RELATIONS}  # told as links
     return {**event, "id": f"event:{event_id}", "kind": "event", "provenance": event_provenance(config, event_id)}
 
 
@@ -256,8 +260,23 @@ def _fact_item(config, fact_id: str) -> dict[str, Any] | None:
     }
 
 
-def get_items(manifest: dict[str, Any], ids: list[str]) -> dict[str, Any]:
-    """Full records for recall ids, in the order asked, each once; ids that name nothing are listed apart."""
+def _linked(connection, item: dict[str, Any], trace: str | None, marks: curation.Marks) -> dict[str, Any]:
+    """The direct links of a record, or with *trace* the whole chain one way; a fact's are its event's."""
+    target = item["event"]["id"] if item["kind"] == "fact" else item["id"]
+    if trace is None:
+        near = links.around(connection, target, marks.replaced)
+        return {"links": near} if near else {}
+    return {"trace": {"direction": trace} | links.trace(connection, target, trace, marks.replaced)}
+
+
+def get_items(manifest: dict[str, Any], ids: list[str], *, trace: str | None = None) -> dict[str, Any]:
+    """Full records for recall ids, in the order asked, each once; ids that name nothing are listed apart.
+
+    Each comes with its direct ``links``; *trace* asks for the chain instead,
+    ``why`` to the reasons or ``effect`` to what came of it.
+    """
+    if trace not in (None, "why", "effect"):
+        raise ValueError("trace is why or effect")
     if not ids:
         raise ValueError("ids must name at least one event:, note: or fact: id")
     if len(ids) > MAX_GET_IDS:
@@ -289,4 +308,6 @@ def get_items(manifest: dict[str, Any], ids: list[str]) -> dict[str, Any]:
                 item["event"] = item["event"] | marks.labels(item["event"]["id"])
                 labels = {key: value for key, value in item["event"].items() if key == "stale"}
             items.append(item | labels)
+    with open_connection(config) as connection:
+        items = [item | _linked(connection, item, trace, marks) for item in items]
     return {"items": items, "missing": missing}

@@ -179,6 +179,18 @@ DETAIL_ARG = Annotated[
     Literal["index", "full"],
     Field(description="index (default): one short line per hit; full: every hit's whole record and provenance."),
 ]
+BECAUSE_OF_ARG = Annotated[
+    list[str] | None,
+    Field(max_length=10, description="Ids of the records this one rests on or continues: the decision it carries out, the finding it follows from, the record it corrects in part. event:<id>, fact:<id> or note:<id>, as query_memory, get_memory and the brief give them."),
+]
+REPLACES_ARG = Annotated[
+    list[str] | None,
+    Field(max_length=10, description="Ids of events that no longer hold, as a whole, because of this one: recall ranks them lower and points here. A fact is replaced with fact.supersedes instead; for a correction in part name the event in because_of."),
+]
+TRACE_ARG = Annotated[
+    Literal["why", "effect"] | None,
+    Field(description="why: the chain of records this one rests on and replaced, step by step; effect: what came of it. Omit for the direct links."),
+]
 IDS_ARG = Annotated[
     list[str],
     Field(min_length=1, max_length=20, description="Ids from query_memory or a brief: event:<id>, note:<id> or fact:<id> (a bare id is an event, or else a fact)."),
@@ -952,7 +964,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         name="recent_events",
         description=(
             "Cheap latest-N feed of Chronicle events for a domain — situational awareness "
-            "without search; an event the operator marked carries `pinned` or `stale`. "
+            "without search; an event the operator marked carries `pinned` or `stale`, a replaced one `replaced_by`. "
             "For 'what do we know about X' use query_memory instead."
         ),
     )
@@ -1027,7 +1039,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
             "matched, the current `fact` it set, and `trust` (evidence: a source file was archived; "
             "confirmed: more than one agent recorded it; assertion: one agent's word; assumption; note). "
             "`get_memory(ids)` returns the whole records you pick. `stale`: the operator marked it out "
-            "of date. `no_confident_match`: nothing matches strongly, take the hits as leads. "
+            "of date; `replaced_by`: a newer record holds instead. `no_confident_match`: nothing matches strongly, take the hits as leads. "
             "`degraded`: a channel was skipped. An empty result does not prove the memory is absent."
         ),
     )
@@ -1050,12 +1062,14 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
             "Full records for ids that query_memory (or a brief) returned: `event:<id>` gives the "
             "event with its why, checkpoint or fact, evidence files and provenance; `note:<id>` "
             "gives the whole indexed note; `fact:<id>` gives a fact with the event that asserted it. "
-            "A record the operator marked carries `pinned` or `stale`. "
+            "A record the operator marked carries `pinned` or `stale`; `replaced_by` names the record that holds instead. "
+            "`links` are its neighbours: what it rests on, replaces or mentions, and what came of it; "
+            "`trace` follows them all the way to the reasons (why) or the results (effect). "
             "Up to 20 ids; ids that name nothing come back in `missing`."
         ),
     )
-    def tool_get_memory(ids: IDS_ARG) -> dict:
-        return get_items(manifest(), ids)
+    def tool_get_memory(ids: IDS_ARG, trace: TRACE_ARG = None) -> dict:
+        return get_items(manifest(), ids, trace=trace)
 
     @register_tool(
         writes=False,
@@ -1128,7 +1142,8 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
             "Write a durable event: a decision, milestone, finding or handoff, with `why` and "
             "`source_files` as evidence (archived, secrets redacted). `fact` sets, replaces or "
             "retires a current value under a slot; `checkpoint` hands a task over (needs project "
-            "and task_id), and with status `completed` closes it. Unknown but well-formed categories are stored as `note`. "
+            "and task_id), and with status `completed` closes it. `because_of` names the records this one rests on, "
+            "`replaces` those it puts out of date. Unknown but well-formed categories are stored as `note`. "
             f"{WRITE_DESCRIPTION}"
         ),
     )
@@ -1144,6 +1159,8 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         session_id: SESSION_ARG = None,
         request_id: REQUEST_ARG = None,
         checkpoint: Annotated[Checkpoint | None, Field(description="Structured handoff for the next agent; requires project/task_id.")] = None,
+        because_of: BECAUSE_OF_ARG = None,
+        replaces: REPLACES_ARG = None,
         fact: Annotated[FactInput | None, Field(description="Explicit current assertion, e.g. {\"slot\": \"deploy.target\", \"value\": \"staging\", \"kind\": \"decision\"}. Changing a slot requires the previous fact ID in supersedes.")] = None,
         ctx: Context | None = None,
     ) -> dict:
@@ -1166,6 +1183,8 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
                 "request_id": request_id,
                 "checkpoint": checkpoint.model_dump() if checkpoint else None,
                 "fact": fact.model_dump() if fact else None,
+                "because_of": because_of,
+                "replaces": replaces,
                 "domain": domain,
                 "category": category,
                 "project": project,

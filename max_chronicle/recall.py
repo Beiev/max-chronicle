@@ -63,8 +63,8 @@ def query_memory(
     unless a hit's words and meaning together are strong evidence (FR-2).
 
     A memory the operator marked stale in the Atlas still comes back, marked
-    ``stale`` and with its relevance weighed down; one they pinned is marked
-    ``pinned``.
+    ``stale`` and with its relevance weighed down, and so does one that a newer
+    record replaces, with ``replaced_by``; one they pinned is marked ``pinned``.
 
     The query's vector may wait QUERY_WAIT_S for Ollama to start and load the
     model. A caller that holds the write slot passes ``wait_for_backend=False``:
@@ -152,10 +152,10 @@ def query_memory(
         forms=forms, frequencies=pool.frequencies, total=pool.total,
         times={key: row["occurred_at_utc"] for key, row in pool.vectors.items()},
         word_scores=pool.word_scores, text_of=words_of, similarities=similarities, floor=threshold,
-        weight_of=lambda key: curation.STALE_WEIGHT if f"event:{key}" in marks.stale else 1.0,
+        weight_of=lambda key: curation.STALE_WEIGHT if marks.outdated(f"event:{key}") else 1.0,
         meaning_known=usable_query_vec is not None,
     )[:limit]
-    # Best evidence first is not the ranking: a stale record weighs less there, and is no less evidence.
+    # Best evidence first is not the ranking: an outdated record weighs less there, and is no less evidence.
     confident = any(is_confident(hit, floor=confident_floor) for hit in hits)
     said = {**event_texts(config, [hit.key for hit in hits if hit.key not in pool.texts]), **pool.texts}
     zone = ZoneInfo(manifest.get("settings", {}).get("timezone", "UTC"))

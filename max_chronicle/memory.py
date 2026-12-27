@@ -16,7 +16,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import curation
+from . import curation, links
 from .identity import UNKNOWN_AGENT, Registry, Scope, fold_sql
 from .store import config_from_manifest, guard_visibility, open_connection
 
@@ -131,6 +131,14 @@ def validate_entry(entry: dict[str, Any]) -> None:
         if not fact["retire"]:  # absent, as before 0.34, so an old request keeps its hash
             del fact["retire"]
         entry["fact"] = fact
+    for relation in links.RELATIONS:
+        named = entry.get(relation)
+        if named is None:
+            continue
+        if not isinstance(named, list) or not all(isinstance(item, str) and 0 < len(item.strip()) <= 200 for item in named):
+            raise ValueError(f"{relation} is a list of record ids, each event:<id>, fact:<id> or note:<id>")
+        if len(named) > links.MAX_LINKS:
+            raise ValueError(f"{relation} names at most {links.MAX_LINKS} records")
 
 
 _REQUEST_KEYS = (
@@ -154,7 +162,8 @@ def _request_input(entry: dict[str, Any]) -> dict[str, Any]:
     for key in ("project", "domain"):
         if entry.get(f"{key}_raw") is not None:
             material[key] = entry[f"{key}_raw"]
-    return material
+    # Only when given: a request from before 0.35 keeps its hash.
+    return material | {relation: entry[relation] for relation in links.RELATIONS if entry.get(relation)}
 
 
 # Part of every request hash since 0.13.0, so hashes 0.12.0 stored and hashes
@@ -301,6 +310,7 @@ def record_observation(
             guard_visibility(entry.get("memory_guard")),
         ),
     )
+    links.record(connection, entry, event_id, observation_id, now)
     return _observation(
         connection.execute(
             "SELECT * FROM event_observations WHERE id = ?", (observation_id,)
@@ -653,7 +663,7 @@ def task_context(
         open_tasks = None if scope.task_id else [
             task for task in _task_states(connection, identities, scope, None) if task["state"] in OPEN_TASK_STATES
         ][:OPEN_TASK_LIMIT]
-        stale = curation.marks(connection).stale
+        marks = curation.marks(connection)
         facts = connection.execute(
             """SELECT f.* FROM current_facts f JOIN events e ON e.id=f.event_id
             WHERE """ + fact_where + """
@@ -662,8 +672,10 @@ def task_context(
             (*fact_params, limit + 1),
         ).fetchall()
     def marked(event_id: str | None) -> dict[str, Any]:
-        """What the operator marked out of date says so here too, not only in the brief."""
-        return {"stale": True} if f"event:{event_id}" in stale else {}
+        """What no longer holds says so here too, not only in the brief."""
+        labels = marks.labels(f"event:{event_id}")
+        return ({"stale": True} if "stale" in labels else {}) | (
+            {"replaced_by": labels["replaced_by"]} if "replaced_by" in labels else {})
 
     checkpoint = _observation(checkpoint_row) if checkpoint_row else None
     context = {

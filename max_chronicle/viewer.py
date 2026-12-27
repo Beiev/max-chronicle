@@ -327,7 +327,7 @@ def search_page(manifest: dict[str, Any], query: str | None, project: str | None
         kind, _, key = hit["id"].partition(":")
         where = "/ui/note/" + quote(key, safe="") if kind == "note" else "/ui/event/" + quote(key, safe="")
         title = hit.get("title") or hit.get("category") or "event"
-        stale = ' <span class="pill">out of date</span>' if hit.get("stale") else ""
+        stale = ' <span class="pill">out of date</span>' if hit.get("stale") or hit.get("replaced_by") else ""
         rows.append(f"<tr><td>{_e(hit['when'])}</td><td>{_project_link(hit.get('project'))}</td>"
                     f"<td>{_link(where, title)}{stale}<br>{_e(hit.get('text'))}</td>"
                     f"<td class=\"muted\">{_e(hit['match'])}</td></tr>")
@@ -341,7 +341,27 @@ def _marks_html(item: dict[str, Any]) -> str:
     """What the operator marked on a record in the Atlas, when anything."""
     marks = [f"<span class=\"pill\">{label}</span> since {_when(item[key].get('since'))} by {_e(item[key].get('by'))}"
              for key, label in (("pinned", "pinned to the brief"), ("stale", "stale")) if item.get(key)]
+    if item.get("replaced_by"):
+        marks.append(f'<span class="pill">out of date</span> {_link("/ui/event/" + quote(item["replaced_by"][6:], safe=""), "what holds instead")}')
     return f"<p class=\"muted\">{' · '.join(marks)}</p>" if marks else ""
+
+
+_RELATION_NAMES = {"because_of": "Rests on", "replaces": "Replaced", "mentions": "Mentions",
+                   "led_to": "Led to", "replaced_by": "Replaced by", "mentioned_by": "Mentioned by"}
+
+
+def _links_html(item: dict[str, Any]) -> str:
+    """What a record rests on and what came of it, a line per neighbour."""
+    near = item.get("links") or {}
+    rows = []
+    for relation, name in _RELATION_NAMES.items():
+        for line in near.get(relation) or []:
+            kind, _, key = line["id"].partition(":")
+            rows.append(f"<tr><td>{name}</td><td>{_e(line.get('when'))}</td>"
+                        f"<td>{_link(f'/ui/{kind}/' + quote(key, safe=''), line.get('fact') or line.get('text') or kind)}</td></tr>")
+        if more := (near.get("more") or {}).get(relation):
+            rows.append(f'<tr><td>{name}</td><td></td><td class="muted">and {more} more</td></tr>')
+    return "<h2>How it came to this</h2><table>" + "".join(rows) + "</table>" if rows else ""
 
 
 def item_page(manifest: dict[str, Any], identifier: str) -> str | None:
@@ -351,7 +371,7 @@ def item_page(manifest: dict[str, Any], identifier: str) -> str | None:
     item = found[0]
     if item["kind"] == "note":
         body = (f"<p class=\"muted\">{_e(item.get('path'))} · modified {_when(item.get('modified_at_utc'))}</p>"
-                + _marks_html(item) + f"<div class=\"card\"><pre>{_e(item.get('text'))}</pre></div>")
+                + _marks_html(item) + f"<div class=\"card\"><pre>{_e(item.get('text'))}</pre></div>" + _links_html(item))
         return _page(item.get("title") or "Note", body)
     parts = [f"<p class=\"muted\">{_e(item.get('agent'))} · {_when(item.get('recorded_at'))} · "
              f"{_project_link(item.get('project'))} {_task_link(item.get('project'), item.get('task_id'))} · "
@@ -366,6 +386,7 @@ def item_page(manifest: dict[str, Any], identifier: str) -> str | None:
         fact = item["fact"]
         parts.append(f"<h2>Fact</h2><div class=\"card\">{_link('/ui/facts?' + urlencode({'slot': fact.get('slot', '')}), fact.get('slot'))}"
                      f" = {_e(fact.get('value'))} <span class=\"pill\">{_e(fact.get('kind'))}</span></div>")
+    parts.append(_links_html(item))
     if item.get("source_files"):
         parts.append("<h2>Evidence files</h2>" + _list([str(path) for path in item["source_files"]]))
     observations = (item.get("provenance") or {}).get("observations") or []

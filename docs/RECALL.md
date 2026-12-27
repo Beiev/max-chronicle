@@ -58,7 +58,8 @@ what never gets stored, and how to measure recall on your own corpus.
 of the query (with `from: why` or `from: checkpoint` when it stands there), and
 `match`: which words of the query it holds and how close its meaning is.
 `more: true` says that `get_memory(ids)` has more text; `pinned` and `stale` are
-the operator's marks. The Atlas search asks the same recall.
+the operator's marks; `replaced_by` names the record that holds instead, and the
+replaced one ranks lower. The Atlas search asks the same recall.
 
 ## How much stands behind a hit
 
