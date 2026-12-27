@@ -34,7 +34,8 @@ it and the old one stays inspectable.
   `cancelled` (a `task.status` fact counts too; the newest statement wins), and a
   later checkpoint with next steps reopens it. An open task without any record for
   two weeks is `dormant`: it leaves the list of work, keeps its checkpoint, and
-  wakes with the next record. Silence never closes a task.
+  wakes with the next record. Upkeep of the memory (category `maintenance`, such
+  as a corrected fact) wakes nothing, and silence never closes a task.
 - **Note.** A file an agent keeps on purpose (such as Claude's file memory),
   indexed section by section so every agent can recall it. Chronicle never writes
   to a note.
