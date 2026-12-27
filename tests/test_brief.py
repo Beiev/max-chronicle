@@ -203,6 +203,24 @@ def test_a_task_nobody_touched_for_two_weeks_is_asleep_not_open(loaded_manifest)
     assert ", blocked): Needs a key" in brief["text"] and brief["counts"]["open_tasks"] == 2
 
 
+def test_upkeep_of_the_memory_wakes_no_task(loaded_manifest) -> None:
+    _record(loaded_manifest, "Handoff", project="alpha", task_id="old",
+            checkpoint={"goal": "Forgotten work", "next_steps": ["Go on"]})
+    fact = _record(loaded_manifest, "Old rule", project="alpha", task_id="old",
+                   fact={"slot": "rule", "value": "yes", "kind": "decision"})
+    config = config_from_manifest(loaded_manifest)
+    with open_connection(config) as connection, connection:
+        connection.execute("UPDATE event_observations SET recorded_at_utc = '2026-08-01T00:00:00Z'")
+        # The next observations are dated by the clock, long after NOW: as fresh as can be.
+
+    _record(loaded_manifest, "Rule retired in an audit", project="alpha", task_id="old", category="maintenance",
+            fact={"slot": "rule", "retire": True, "supersedes": fact["fact_id"]})
+    assert "Forgotten work" not in _brief(loaded_manifest, project="alpha")["text"]
+
+    _record(loaded_manifest, "Took it up again", project="alpha", task_id="old")
+    assert "Forgotten work" in _brief(loaded_manifest, project="alpha")["text"]
+
+
 def test_a_reader_of_one_task_gets_a_brief_without_the_others(loaded_manifest) -> None:
     _checkpoint(loaded_manifest, "alpha", "migrate", "Move storage to SQLite")
 
