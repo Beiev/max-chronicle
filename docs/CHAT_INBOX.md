@@ -70,6 +70,7 @@ read Google Docs:
 ```
 python -m max_chronicle.chat_drive pull
 python -m max_chronicle.chat_drive publish
+python -m max_chronicle.chat_drive sync      # both, silent when nothing changed
 ```
 
 - `pull` reads the inbox document, where the assistant adds one line per thought,
@@ -80,7 +81,11 @@ python -m max_chronicle.chat_drive publish
   its whole content when the approved lines changed. An edit made in it by hand
   is lost at the next change, so the inbox must be another document. A document
   it did not make is never touched; when its own was moved, renamed or deleted,
-  it stops.
+  it stops. Nothing is published before a first line is approved.
+- The page ends with what became of the thoughts: how many were read, how many
+  wait, were accepted or rejected, and the text of the accepted ones. A line that
+  still waits is only counted, never quoted: the assistant is told to trust this
+  page.
 
 Both go through [rclone](https://rclone.org/drive/) and a remote that the
 operator has set up and signed in to; Chronicle sees no access token. The
@@ -98,11 +103,15 @@ rclone = "/opt/homebrew/bin/rclone"   # when it is not on the PATH of a schedule
 A remote with the `drive` scope opens the whole Drive. What limits the bridge to
 its two documents is its code, not Google.
 
-The assistant needs an instruction, saved in its settings, such as: "When I say
-remember, add my thought as one new line at the end of the document Chat inbox on
-my Google Drive. If there is no such document, create it. Do not say that you
-remembered before the line is saved." It may still say so too early: with the
-document open beside the chat, the Gemini app for Mac only drafts the line until
-the operator accepts it.
+The assistant has to know the two documents. Gemini refused to save an instruction
+to write into a document ("When I ask you to remember, add ...") and took a plain
+statement, which was enough for "Remember: ..." in a new chat: "My notes that I
+ask you to remember are kept in the document Chat inbox on my Google Drive. What
+my agents tell is there too, in the document About me." How the two sides work
+together is best told on the page itself, as approved lines.
 
-No schedule runs these commands yet.
+It may say "saved" too early: with the document open beside the chat, the Gemini
+app for Mac only drafts the line until the operator accepts it.
+
+Chronicle's own scheduler runs daily jobs only. For `sync` every few minutes use
+launchd or cron.

@@ -80,7 +80,8 @@ CREATE TABLE items(
     decided_at_utc TEXT,
     decided_by TEXT,
     reason TEXT,
-    event_id TEXT           -- the Chronicle event an accepted item became
+    event_id TEXT,          -- the Chronicle event an accepted item became
+    edited INTEGER NOT NULL DEFAULT 0  -- 1 when that event has the operator's wording, not raw_text
 );
 CREATE INDEX items_by_status ON items(status, created_at_utc);
 CREATE TABLE sightings(
@@ -397,8 +398,9 @@ class ChatInbox:
         with self.transaction() as connection:
             connection.execute(
                 "UPDATE items SET status = ?, event_id = ?, decided_at_utc = ?, decided_by = ?, reason = NULL,"
-                " accept_json = NULL WHERE id = ?",
-                (ACCEPTED, stored["id"], entry["origin"]["accepted_at"], entry["origin"]["accepted_by"], item["id"]),
+                " accept_json = NULL, edited = ? WHERE id = ?",
+                (ACCEPTED, stored["id"], entry["origin"]["accepted_at"], entry["origin"]["accepted_by"],
+                 entry["origin"]["edited"], item["id"]),
             )
             return {"result": ACCEPTED, "resumed": resumed, "event_id": stored["id"],
                     "item": self._item(connection, item["id"])}
@@ -431,7 +433,7 @@ class ChatInbox:
             "created_at_utc": row["created_at_utc"], "sightings": [dict(sighting) for sighting in sightings],
             "interrupted_accept": row["accept_json"] is not None,
             "decided_at_utc": row["decided_at_utc"], "decided_by": row["decided_by"], "reason": row["reason"],
-            "event_id": row["event_id"],
+            "event_id": row["event_id"], "edited": bool(row["edited"]),
         }
 
     @staticmethod

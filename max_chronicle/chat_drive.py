@@ -7,7 +7,8 @@ to Chronicle through two documents:
   into the quarantine (``chat_inbox``). It never writes to that document, so
   nothing the operator said can be lost there; a line read before is not new.
 - **publish** writes the approved lines (``chat_profile``) to a second document,
-  replacing its whole content.
+  replacing its whole content, and tells there what became of the thoughts.
+- **sync** does both; a schedule runs it.
 
 Drive is reached through rclone and a remote the operator has set up and signed
 in to. Such a remote may open the whole Drive, so this module keeps to three
@@ -29,6 +30,7 @@ Run it as ``python -m max_chronicle.chat_drive``.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from collections.abc import Iterator, Sequence
 import json
 from pathlib import Path
@@ -37,8 +39,21 @@ import subprocess
 import tempfile
 from typing import Any
 
-from .chat_inbox import BULLET, ChatInbox, InboxError, content_hash, emit, printable, run_module
+from .chat_inbox import (
+    ACCEPTED,
+    BULLET,
+    EXIT_OK,
+    PENDING,
+    REJECTED,
+    ChatInbox,
+    InboxError,
+    content_hash,
+    emit,
+    printable,
+    run_module,
+)
 from .chat_profile import APPROVED, DEFAULT_TITLE, ChatProfile
+from .db import utc_now
 from .redaction import redact
 
 SETTINGS = "chat_drive"  # the manifest's table
@@ -52,6 +67,9 @@ AS_TEXT = ("--drive-export-formats", "txt")
 FROM_TEXT = ("--drive-import-formats", "txt")
 TIMEOUT_S = 120  # rclone waits and tries again by itself when Google limits the rate
 ERROR_CHARS = 300
+RECEIPTS_HEADING = "What became of the thoughts"
+RECEIPTS_SHOWN = 20  # the newest accepted thoughts named on the page
+RECEIPT_CHARS = 200
 
 DOC_ID, DOC_HASH = "profile_doc_id", "profile_doc_hash"
 CREATING = "creating"  # stands in for the id until the first publish has learned it
@@ -159,8 +177,35 @@ def pull(drive: Drive, inbox: ChatInbox, *, name: str = DEFAULT_INBOX_DOCUMENT, 
     return report
 
 
-def publish(drive: Drive, profile: ChatProfile, *, name: str = DEFAULT_TITLE) -> dict[str, Any]:
-    """Make the document *name* say what the approved lines say.
+def receipts(inbox: ChatInbox, inbox_name: str) -> str:
+    """What became of the thoughts that came over Drive, as the last section of the page.
+
+    The assistant is told to trust the page, so it names only the thoughts the
+    operator accepted. One nobody has looked at is counted, not quoted: a line
+    planted by a web page must not come back with more weight than it had.
+    Thoughts from any other source are not mentioned at all.
+    """
+    items = [item for item in inbox.items(None) if item["sightings"][0]["source"] == SOURCE]
+    if not items:
+        return ""
+    count = Counter(item["status"] for item in items)
+    last = max(item["created_at_utc"] for item in items)[:16].replace("T", " ")
+    lines = [RECEIPTS_HEADING,
+             f"- Read from the document {inbox_name}: {len(items)}, the last one at {last} UTC.",
+             f"- Waiting for the operator: {count[PENDING]}, accepted: {count[ACCEPTED]}, rejected: {count[REJECTED]}."]
+    accepted = sorted((item for item in items if item["status"] == ACCEPTED), key=lambda item: item["decided_at_utc"])
+    for item in accepted[-RECEIPTS_SHOWN:]:
+        text = " ".join(printable(item["raw_text"]).split())
+        text = text if len(text) <= RECEIPT_CHARS else text[:RECEIPT_CHARS - 1] + "…"
+        lines.append(f"- Accepted{' in other words' if item['edited'] else ''}: {text}")
+    return "\n" + "\n".join(lines) + "\n"
+
+
+def publish(drive: Drive, profile: ChatProfile, *, name: str = DEFAULT_TITLE,
+            inbox_name: str = DEFAULT_INBOX_DOCUMENT) -> dict[str, Any]:
+    """Make the document *name* say what the approved lines say, with the receipts below them.
+
+    Nothing is published before the operator approved a first line.
 
     The document is made once, at the top of the Drive, and then replaced as a
     whole: an edit made in it by hand is lost at the next change. A document of
@@ -171,7 +216,7 @@ def publish(drive: Drive, profile: ChatProfile, *, name: str = DEFAULT_TITLE) ->
         ``result`` (``nothing_approved``, ``unchanged``, ``created`` or
         ``updated``) and ``document_id``.
     """
-    page = profile.render(name)
+    page = profile.render(name) + receipts(profile.inbox, inbox_name)
     digest, ours = content_hash(page), profile.state(DOC_ID)
     if ours is None and not profile.lines(APPROVED):
         return {"result": "nothing_approved", "document_id": None}
@@ -198,26 +243,44 @@ def publish(drive: Drive, profile: ChatProfile, *, name: str = DEFAULT_TITLE) ->
 # Command line
 # ----------------------------------------------------------------------
 
-def _settings(manifest: dict[str, Any]) -> tuple[Drive, dict[str, Any]]:
+def _settings(manifest: dict[str, Any]) -> dict[str, str]:
     settings = manifest.get(SETTINGS) or {}
     if not settings.get("remote"):
         raise DriveError(f"the manifest has no [{SETTINGS}] with a `remote`")
-    return Drive(settings["remote"], program=settings.get("rclone") or DEFAULT_PROGRAM), settings
+    return {"inbox_document": DEFAULT_INBOX_DOCUMENT, "profile_document": DEFAULT_TITLE, "client": DEFAULT_CLIENT,
+            "rclone": DEFAULT_PROGRAM, **settings}
+
+
+def _pull(inbox: ChatInbox, settings: dict[str, str]) -> tuple[dict[str, Any], list[str]]:
+    report = pull(Drive(settings["remote"], program=settings["rclone"]), inbox, name=settings["inbox_document"],
+                  client=settings["client"])
+    return report, [f"{report['stored']} new, {report['repeat'] + report['known']} already here,"
+                    f" from {report['documents']} documents",
+                    *(f"    not stored: {reason}" for reason in report["failed"])]
+
+
+def _publish(inbox: ChatInbox, settings: dict[str, str]) -> tuple[dict[str, Any], list[str]]:
+    report = publish(Drive(settings["remote"], program=settings["rclone"]), ChatProfile(inbox),
+                     name=settings["profile_document"], inbox_name=settings["inbox_document"])
+    return report, [report["result"]]
 
 
 def _cmd_pull(args: argparse.Namespace, inbox: ChatInbox, manifest: dict[str, Any]) -> int:
-    drive, settings = _settings(manifest)
-    report = pull(drive, inbox, name=settings.get("inbox_document") or DEFAULT_INBOX_DOCUMENT,
-                  client=settings.get("client") or DEFAULT_CLIENT)
-    lines = [f"{report['stored']} new, {report['repeat'] + report['known']} already here,"
-             f" from {report['documents']} documents"]
-    return emit(args, report, lines + [f"    not stored: {reason}" for reason in report["failed"]])
+    return emit(args, *_pull(inbox, _settings(manifest)))
 
 
 def _cmd_publish(args: argparse.Namespace, inbox: ChatInbox, manifest: dict[str, Any]) -> int:
-    drive, settings = _settings(manifest)
-    report = publish(drive, ChatProfile(inbox), name=settings.get("profile_document") or DEFAULT_TITLE)
-    return emit(args, report, [report["result"]])
+    return emit(args, *_publish(inbox, _settings(manifest)))
+
+
+def _cmd_sync(args: argparse.Namespace, inbox: ChatInbox, manifest: dict[str, Any]) -> int:
+    settings = _settings(manifest)
+    pulled, pull_lines = _pull(inbox, settings)
+    published, publish_lines = _publish(inbox, settings)
+    changed = pulled["stored"] or pulled["failed"] or published["result"] in ("created", "updated")
+    if not args.json and not changed:
+        return EXIT_OK  # a run every few minutes must not fill the log
+    return emit(args, {"pull": pulled, "publish": published}, [utc_now(), *pull_lines, *publish_lines])
 
 
 def _configure(parser: argparse.ArgumentParser) -> None:
@@ -228,6 +291,8 @@ def _configure(parser: argparse.ArgumentParser) -> None:
                         ).set_defaults(inbox_handler=_cmd_pull)
     commands.add_parser("publish", parents=[common], help="Write the approved lines to the published document"
                         ).set_defaults(inbox_handler=_cmd_publish)
+    commands.add_parser("sync", parents=[common], help="Pull, then publish; prints only when something changed"
+                        ).set_defaults(inbox_handler=_cmd_sync)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
