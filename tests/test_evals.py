@@ -41,6 +41,12 @@ LEXICAL_BASELINE = frozenset(
         "fact-ru-question",
         "fact-ru-yo",
         "fact-ru-yo-as-e",
+        # Any of the words, judged by how much of the query a record holds:
+        "fact-en-question",
+        "rationale-en-query-ru-evidence",
+        "rationale-en-question",
+        "temporal-en-latest-audit",
+        "temporal-en-september-release",
         "fact-ru-yo-other-word",
         "fact-uk-keywords",
         "fact-en-backups-question",

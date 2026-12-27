@@ -110,11 +110,18 @@ report `side_effect_errors` for failed evidence/projection outputs.
 
 `GET /brief` returns a compact read-only brief (FR-12) that a new session reads
 first:
-- open tasks with their latest checkpoint;
-- current facts;
+- how much the memory holds on the project;
+- the tasks at work with their next steps, then the names of those asleep;
+- the newest current facts with their values and dates;
+- the names of the project's other current facts, so that a reader sees what
+  there is to ask for;
 - decisions from the last 14 days, each with its id;
 - freshness and failed-job warnings;
-- a three-line protocol.
+- a four-line protocol.
+
+A reader who starts with a `task_id` gets that task's context beside a shorter
+brief: no other tasks, decisions or protocol. One who comes back with `since`
+gets only what is new.
 
 It opens by saying it is data, not instructions. The brief reads through a
 `query_only` connection and answers in milliseconds. It refuses any request that

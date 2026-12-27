@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -34,15 +34,13 @@ from .db import (
     utc_now,
 )
 from .identity import Registry
-from .lexical import covers, query_terms, relaxed_query, strict_query
+from .lexical import Term, any_query, query_terms, strict_query
 from .redaction import redact
 
 
 POINTER_ONLY_STORAGE_PREFIX = "pointer://"
 STORED_NAME_MAX_BYTES = 230  # of an archived file name; its temp file adds about 15
 STORED_EXTENSION_MAX_BYTES = 16  # a longer "extension" is part of the name
-RELAXED_CANDIDATE_FACTOR = 5  # relaxed FTS rows read per page, per result wanted
-RELAXED_MAX_PAGES = 4  # a relaxed search reads at most this many pages
 DEFAULT_STALE_RUN_TTL_HOURS = 6
 STALE_RUN_STATUS = "stale_failed"
 
@@ -426,11 +424,6 @@ def _project_from_entity_id(entity_id: str | None) -> str | None:
     if not entity_id or not entity_id.startswith("project:"):
         return None
     return entity_id.split(":", 1)[1]
-
-
-def _fts_query(query: str, *, relaxed: bool = False) -> str:
-    terms = query_terms(query)
-    return relaxed_query(terms) if relaxed else strict_query(terms)
 
 
 def _ensure_entity(
@@ -1322,127 +1315,152 @@ def search_events(
     visibility: str = "default",
     project: str | None = None,
     task_id: str | None = None,
-    current_only: bool = False,
-    relaxed: bool = False,
 ) -> list[dict[str, Any]]:
-    """Rank events matching every query term, or with ``relaxed``, most of them by stem.
+    """Events holding every query term in their text, reason or checkpoint, best BM25 first.
 
-    A relaxed match is re-checked for coverage, and BM25 can rank a row holding
-    one rare term above rows holding most terms, so relaxed rows are read page
-    by page until ``limit`` rows pass or ``RELAXED_MAX_PAGES`` pages are read.
+    Recall does not use it: it ranks events that hold any of the terms (``recall_candidates``).
     """
     resolved_visibility = _normalize_event_visibility(visibility)
-    fts_query = _fts_query(query, relaxed=relaxed)
-    terms = query_terms(query)
-    page_size = limit * RELAXED_CANDIDATE_FACTOR if relaxed else limit
-    scope_sql, scope_params = _event_scope(config, domain=domain, project=project, task_id=task_id)
-    kept: list[sqlite3.Row] = []
-    with open_connection(config) as connection:
-        if relaxed:
-            connection.execute("BEGIN")  # every page reads one snapshot, so offsets hold
-        for page in range(RELAXED_MAX_PAGES if relaxed else 1):
-            rows = connection.execute(
-                """
-                SELECT
-                    e.id,
-                    e.occurred_at_utc,
-                    e.actor,
-                    e.category,
-                    e.entity_id,
-                    e.text,
-                    e.why,
-                    e.domain,
-                    e.project,
-                    e.task_id,
-                    e.visibility,
-                    e.payload_json,
-                    bm25(events_fts) AS rank
-                FROM events_fts
-                JOIN events AS e
-                    ON e.id = events_fts.event_id
-                WHERE (? = 'raw' OR e.visibility != 'raw_only')
-                  AND events_fts MATCH ?
-                  AND """ + scope_sql + """
-                  AND (? = 0 OR NOT EXISTS (SELECT 1 FROM facts f
-                      WHERE f.status != 'active' AND (f.event_id=e.id
-                      OR EXISTS (SELECT 1 FROM event_observations obs WHERE obs.event_id=e.id
-                          AND json_extract(obs.payload_json,'$.fact_id')=f.id))))
-                ORDER BY rank, e.occurred_at_utc DESC, e.id
-                LIMIT ? OFFSET ?
-                """,
-                (resolved_visibility, fts_query, *scope_params, current_only, page_size, page * page_size),
-            ).fetchall()
-            if not relaxed:
-                kept = rows
-                break
-            kept += [row for row in rows if covers(terms, " ".join(filter(None, (row["text"], row["why"]))))]
-            if len(kept) >= limit or len(rows) < page_size:
-                break
-    return [_event_row_to_entry(row) for row in kept[:limit]]
-
-
-def strict_matches(config: ChronicleConfig, *, query: str, event_ids: list[str]) -> set[str]:
-    """Which of *event_ids* hold every query term in their text or why, whatever their rank."""
-    if not event_ids or not query_terms(query):
-        return set()
-    placeholders = ",".join("?" for _ in event_ids)
-    with open_connection(config) as connection:
-        rows = connection.execute(
-            "SELECT event_id FROM events_fts WHERE events_fts MATCH ? AND event_id IN (" + placeholders + ")",
-            (_fts_query(query, relaxed=False), *event_ids),
-        ).fetchall()
-    return {row[0] for row in rows}
-
-
-def search_fact_events(
-    config: ChronicleConfig, *, query: str, limit: int = 40,
-    domain: str | None = None, project: str | None = None,
-    task_id: str | None = None,
-) -> list[str]:
-    """Search current explicit values as well as the prose of their event."""
     scope_sql, scope_params = _event_scope(config, domain=domain, project=project, task_id=task_id)
     with open_connection(config) as connection:
         rows = connection.execute(
-            """SELECT e.id FROM facts_fts
-            JOIN current_facts f ON f.row_id=facts_fts.rowid
-            JOIN events e ON e.id=f.event_id
-            WHERE facts_fts MATCH ?
-              AND e.visibility != 'raw_only'
+            """
+            SELECT
+                e.id,
+                e.occurred_at_utc,
+                e.actor,
+                e.category,
+                e.entity_id,
+                e.text,
+                e.why,
+                e.domain,
+                e.project,
+                e.task_id,
+                e.visibility,
+                e.payload_json
+            FROM events_fts
+            JOIN events AS e
+                ON e.id = events_fts.event_id
+            WHERE (? = 'raw' OR e.visibility != 'raw_only')
+              AND events_fts MATCH ?
               AND """ + scope_sql + """
-            ORDER BY bm25(facts_fts),e.occurred_at_utc DESC,e.id LIMIT ?""",
-            (_fts_query(query), *scope_params, limit),
+            ORDER BY bm25(events_fts), e.occurred_at_utc DESC, e.id
+            LIMIT ?
+            """,
+            (resolved_visibility, strict_query(query_terms(query)), *scope_params, limit),
         ).fetchall()
-    return [row["id"] for row in rows]
+    return [_event_row_to_entry(row) for row in rows]
 
 
-def fetch_recall_pool(
-    config: ChronicleConfig, *, domain: str | None = None,
-    project: str | None = None, task_id: str | None = None,
+def checkpoint_text(payload: dict[str, Any] | None) -> str:
+    """Every string of an event's checkpoint, as migration 0019 indexes them."""
+    checkpoint = (payload or {}).get("checkpoint")
+    if not isinstance(checkpoint, dict):
+        return ""
+    parts: list[str] = []
+    for value in checkpoint.values():
+        parts += [value] if isinstance(value, str) else [item for item in value or [] if isinstance(item, str)]
+    return " ".join(parts)
+
+
+def term_frequencies(connection: sqlite3.Connection, table: str, forms: list[Term]) -> list[int]:
+    """In how many rows of a full-text *table* each term occurs."""
+    return [connection.execute(f"SELECT count(*) FROM {table} WHERE {table} MATCH ?",  # noqa: S608 - our own table name
+                               (form.expression,)).fetchone()[0] for form in forms]
+
+
+@dataclass
+class RecallPool:
+    """The events a recall may return, read in one snapshot."""
+
+    vectors: dict[str, dict[str, Any]]  # every event in scope: its time, and its vector or None
+    word_scores: dict[str, float]  # BM25 (higher is better) of the events that hold a query term
+    texts: dict[str, dict[str, Any]]  # what those events say, their current facts included
+    frequencies: list[int]
+    total: int
+
+
+# How much a word counts by where it stands: the text, the reason, the checkpoint; a fact's value like the text.
+_EVENT_COLUMN_WEIGHTS = "0.0, 1.0, 0.6, 0.5"
+
+
+def recall_candidates(
+    config: ChronicleConfig,
+    *,
+    forms: list[Term],
+    limit: int,
+    domain: str | None = None,
+    project: str | None = None,
+    task_id: str | None = None,
     model_key: str | None = None,
-) -> list[dict[str, Any]]:
-    """Scope eligible events before vector ranking; include missing index rows.
+) -> RecallPool:
+    """The events in scope with their vectors, and those that hold any query term with their BM25.
 
-    Each event carries its vector for ``model_key`` (the active embedding
-    profile by default), or None when that index lacks it.
+    An event whose fact was replaced since is left out: what it says is no longer
+    so. One whose fact was retired without a successor stays: it is history.
     """
     from .embeddings import active_profile
 
     key = model_key or active_profile().key
     scope_sql, scope_params = _event_scope(config, domain=domain, project=project, task_id=task_id)
     with open_connection(config) as connection:
-        rows = connection.execute(
-            """SELECT e.id, e.occurred_at_utc, ev.model_key, ev.dim, ev.vector
-            FROM events e LEFT JOIN event_vectors ev ON ev.event_id = e.id AND ev.model_key = ?
-            WHERE e.visibility != 'raw_only'
-              AND """ + scope_sql + """
-              AND NOT EXISTS (SELECT 1 FROM facts f
-                  WHERE f.status != 'active' AND (f.event_id=e.id
-                  OR EXISTS (SELECT 1 FROM event_observations obs WHERE obs.event_id=e.id
-                      AND json_extract(obs.payload_json,'$.fact_id')=f.id)))
-            ORDER BY e.occurred_at_utc DESC, e.id
-            """, (key, *scope_params),
-        ).fetchall()
-    return [dict(row) for row in rows]
+        connection.execute("BEGIN")  # the pool and the word matches come from one snapshot
+        try:
+            pool = {row["id"]: dict(row) for row in connection.execute(
+                """SELECT e.id, e.occurred_at_utc, ev.dim, ev.vector
+                FROM events e LEFT JOIN event_vectors ev ON ev.event_id = e.id AND ev.model_key = ?
+                WHERE e.visibility != 'raw_only'
+                  AND """ + scope_sql + """
+                  AND NOT EXISTS (SELECT 1 FROM facts f JOIN fact_supersessions s ON s.old_fact_id = f.id
+                      WHERE f.status != 'active' AND (f.event_id=e.id
+                      OR EXISTS (SELECT 1 FROM event_observations obs WHERE obs.event_id=e.id
+                          AND json_extract(obs.payload_json,'$.fact_id')=f.id)))
+                """, (key, *scope_params))}
+            scores: dict[str, float] = {}
+            frequencies: list[int] = []
+            total = connection.execute("SELECT count(*) FROM events").fetchone()[0]
+            if forms and pool:
+                wanted = any_query(forms)
+                for sql in (
+                    f"""SELECT events_fts.event_id, -bm25(events_fts, {_EVENT_COLUMN_WEIGHTS}) AS score
+                    FROM events_fts JOIN events e ON e.id = events_fts.event_id
+                    WHERE events_fts MATCH ? AND e.visibility != 'raw_only' AND """,
+                    """SELECT f.event_id, -bm25(facts_fts) AS score
+                    FROM facts_fts JOIN current_facts f ON f.row_id = facts_fts.rowid JOIN events e ON e.id = f.event_id
+                    WHERE facts_fts MATCH ? AND e.visibility != 'raw_only' AND """,
+                ):
+                    for event_id, score in connection.execute(
+                        sql + scope_sql + " ORDER BY score DESC, e.occurred_at_utc DESC, e.id LIMIT ?",
+                        (wanted, *scope_params, limit),
+                    ):
+                        if event_id in pool:
+                            scores[event_id] = max(score, scores.get(event_id, score))
+                frequencies = term_frequencies(connection, "events_fts", forms)
+            return RecallPool(pool, scores, _event_texts(connection, list(scores)), frequencies, total)
+        finally:
+            connection.rollback()
+
+
+def _event_texts(connection: sqlite3.Connection, event_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """What each event says, by field, with the current fact it set."""
+    texts: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(event_ids), 500):
+        batch = event_ids[start:start + 500]
+        marks = ",".join("?" for _ in batch)
+        for row in connection.execute(f"SELECT id, text, why, payload_json FROM events WHERE id IN ({marks})", batch):
+            texts[row["id"]] = {"text": row["text"], "why": row["why"], "facts": [],
+                                "checkpoint": checkpoint_text(json.loads(row["payload_json"] or "{}"))}
+        for row in connection.execute(
+            f"SELECT id, event_id, slot_key, value_key FROM current_facts WHERE event_id IN ({marks})", batch,
+        ):
+            texts[row["event_id"]]["facts"].append({"id": row["id"], "slot": row["slot_key"], "value": row["value_key"]})
+    return texts
+
+
+def event_texts(config: ChronicleConfig, event_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """What each of *event_ids* says: its text, reason, checkpoint and current facts."""
+    with open_connection(config) as connection:
+        return _event_texts(connection, event_ids)
 
 
 def fetch_events_between(

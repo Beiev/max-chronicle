@@ -41,9 +41,10 @@ from typing import Any
 from . import curation, embeddings
 from .embeddings import BACKFILL_TIMEOUT_S, active_profile, pack_vector
 from .identity import Registry
-from .lexical import covers, query_terms
+from .lexical import Term, any_query
+from .ranking import OWN_PROJECT_BONUS, WORD_CANDIDATES, Candidate, is_confident, judge
 from .redaction import redact
-from .store import _fts_query, config_from_manifest, open_connection, write_transaction
+from .store import config_from_manifest, open_connection, term_frequencies, write_transaction
 
 NOTE_SOURCE = "notes"
 # Bump when parsing or the secret filter changes: every note is indexed again.
@@ -55,8 +56,6 @@ DEFAULT_DENY = ("*api-key*", "*api_key*", "*apikey*", "*secret*", "*credential*"
 CHUNK_CHARS = 1500  # a longer section is split at paragraphs
 MAX_NOTE_BYTES = 512 * 1024  # a larger file is not a note
 EMBED_BATCH = 16
-NOTE_TEXT_CHARS = 800  # of a chunk, in a recall hit; the resource serves the whole note
-RELAXED_SCAN_PAGES = 4  # a relaxed full-text query reads at most this many candidate lists
 WALK_BUDGET = 20_000  # directory entries read to find the directory of a file-memory folder
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
@@ -729,25 +728,26 @@ def read_note(manifest: dict[str, Any], identifier: str) -> dict[str, Any] | Non
 def recall_notes(
     config,
     *,
-    query: str,
+    forms: list[Term],
     project: str | None,
     query_vector: list[float] | None,
     threshold: float,
+    confident_floor: float | None,
     limit: int,
 ) -> dict[str, Any]:
-    """Notes matching *query*, best chunk per note; in a project scope, project notes first (FR-10).
+    """The notes that answer the query, each by its best section, on the same scale as events (FR-10).
 
-    A note the operator hid as a copy is left out, and one they marked stale
-    ranks lower; a note comes back with its marks (``pinned``, ``stale``).
+    In a project scope its own notes and the shared ones are eligible, and its
+    own come first when equally close. A note the operator hid as a copy is left
+    out, and one they marked stale ranks lower; a note comes back with its marks
+    (``pinned``, ``stale``).
     """
     from .embeddings import similarity_scorer, unpack_vector  # noqa: PLC0415 - read at call time
 
     profile = active_profile()
     scope = config.identities.scope(project=project)
     where, params = scope.where(domain="NULL", project="d.project", task="NULL", project_or_unset=True)
-    nothing = {"notes": [], "strict": set(), "relaxed": False, "channels": [], "similarities": {},
-               "vector_available": False}
-    cap = max(limit * 20, 100)
+    nothing = {"notes": [], "channels": [], "confident": False}
     with open_connection(config) as connection:
         if not _has_documents(connection):
             return nothing
@@ -765,80 +765,55 @@ def recall_notes(
                    WHERE """ + where, (profile.key, *params)) if row["document_id"] not in hidden}
             if not pool:
                 return nothing
-            terms = query_terms(query)
-            # The scope applies before the cap, and in a project scope the project's own
-            # notes come first, or other notes crowd them out of the capped list.
-            own = "(d.project IS NULL), " if scope.project is not None else ""
-            scoped = ("SELECT document_chunks_fts.chunk_id FROM document_chunks_fts "
-                      "JOIN document_chunks c ON c.id = document_chunks_fts.chunk_id "
-                      "JOIN documents d ON d.id = c.document_id AND d.deleted_at_utc IS NULL "
-                      "WHERE document_chunks_fts MATCH ? AND " + where + " ORDER BY " + own + "bm25(document_chunks_fts)")
-            # A sync may commit between the reads: only chunks of the pool read above count.
-            ranked = [chunk_id for chunk_id, in connection.execute(scoped, (_fts_query(query), *params))
-                      if chunk_id in pool] if terms else []
-            strict = set(ranked)
-            relaxed = bool(terms) and not strict
-            fts = ranked[:cap]
-            if relaxed:  # a relaxed candidate must still cover the terms; read past those that do not
-                rows = connection.execute(scoped, (_fts_query(query, relaxed=True), *params))
-                for chunk_id, in itertools.islice(rows, RELAXED_SCAN_PAGES * cap):
-                    chunk = pool.get(chunk_id)
-                    if chunk and covers(terms, f"{chunk['heading']} {chunk['text']}"):
-                        fts.append(chunk_id)
-                        if len(fts) == cap:
-                            break
+            # The scope applies before the cap, or other projects' notes crowd this one's out.
+            word_scores = {chunk_id: score for chunk_id, score in connection.execute(
+                "SELECT document_chunks_fts.chunk_id, -bm25(document_chunks_fts, 0.0, 2.0, 1.0) AS score "
+                "FROM document_chunks_fts JOIN document_chunks c ON c.id = document_chunks_fts.chunk_id "
+                "JOIN documents d ON d.id = c.document_id AND d.deleted_at_utc IS NULL "
+                "WHERE document_chunks_fts MATCH ? AND " + where + " ORDER BY score DESC, c.id LIMIT ?",
+                (any_query(forms), *params, WORD_CANDIDATES)) if chunk_id in pool} if forms else {}
+            frequencies = term_frequencies(connection, "document_chunks_fts", forms)
+            total = connection.execute("SELECT count(*) FROM document_chunks").fetchone()[0]
         finally:
             connection.rollback()
-    fts_ranks = {chunk_id: rank for rank, chunk_id in enumerate(fts)}
     similarities: dict[str, float] = {}
-    vector_available = False
     if query_vector is not None:
         score = similarity_scorer(query_vector)
         size = len(pack_vector(query_vector))
         for chunk_id, chunk in pool.items():
             # A vector of another size (a malformed row) is skipped, not fatal.
             if chunk["vector"] is not None and chunk["dim"] == len(query_vector) and len(chunk["vector"]) == size:
-                vector_available = True
                 similarities[chunk_id] = score(unpack_vector(chunk["vector"]))
-    admitted = sorted(cid for cid, value in similarities.items() if value >= threshold)
-    admitted.sort(key=lambda cid: pool[cid]["modified_at_utc"], reverse=True)  # equal similarity: newer first
-    admitted.sort(key=lambda cid: (scope.project is not None and pool[cid]["project"] is None, -similarities[cid]))
-    admitted = admitted[:cap]
-    vector_ranks = {chunk_id: rank for rank, chunk_id in enumerate(admitted)}
-    stale = marks.stale
-    scores = {chunk_id: sum(1 / (60 + rank) for rank in (fts_ranks.get(chunk_id), vector_ranks.get(chunk_id))
-                            if rank is not None)
-              * (curation.STALE_WEIGHT if f"note:{pool[chunk_id]['document_id']}" in stale else 1)
-              for chunk_id in set(fts_ranks) | set(vector_ranks)}
-    best: dict[str, str] = {}
-    for chunk_id in sorted(scores, key=lambda cid: (-scores[cid], cid)):
-        best.setdefault(pool[chunk_id]["document_id"], chunk_id)
-    # Stable sorts: the newer note breaks a tie (FR-1), and global notes follow project notes.
-    ordered = sorted(best.values())
-    ordered.sort(key=lambda cid: pool[cid]["modified_at_utc"], reverse=True)
-    ordered.sort(key=lambda cid: (scope.project is not None and pool[cid]["project"] is None, -scores[cid]))
-    ordered = ordered[:limit]
-    notes = [{
-        "document_id": pool[cid]["document_id"],
-        "chunk_id": cid,
-        "title": pool[cid]["title"],
-        "heading": pool[cid]["heading"],
-        "text": pool[cid]["text"][:NOTE_TEXT_CHARS] + ("…" if len(pool[cid]["text"]) > NOTE_TEXT_CHARS else ""),
-        "project": pool[cid]["project"],
-        "kind": pool[cid]["kind"],
-        "path": pool[cid]["path"],
-        "modified_at_utc": pool[cid]["modified_at_utc"],
-        "rrf_score": round(scores[cid], 6),
-        "channels": {"fts_rank": fts_ranks.get(cid), "vector_similarity": similarities.get(cid)},
-        **marks.labels(f"note:{pool[cid]['document_id']}"),
-    } for cid in ordered]
+    ranked = judge(
+        forms=forms, frequencies=frequencies, total=total,
+        times={chunk_id: chunk["modified_at_utc"] for chunk_id, chunk in pool.items()},
+        word_scores=word_scores, text_of=lambda cid: (pool[cid]["title"], pool[cid]["heading"], pool[cid]["text"]),
+        similarities=similarities, floor=threshold,
+        weight_of=lambda cid: curation.STALE_WEIGHT if f"note:{pool[cid]['document_id']}" in marks.stale else 1.0,
+        bonus_of=lambda cid: OWN_PROJECT_BONUS if scope.project is not None and pool[cid]["project"] is not None else 0.0,
+        meaning_known=query_vector is not None,
+    )
+    best: dict[str, Candidate] = {}
+    for candidate in ranked:
+        best.setdefault(pool[candidate.key]["document_id"], candidate)
+    shown = list(best.values())[:limit]
     return {
-        "notes": notes,
-        "strict": strict,
-        "relaxed": relaxed and any(note["channels"]["fts_rank"] is not None for note in notes),
-        "channels": (["notes_fts"] if fts else []) + (["notes_vector"] if vector_available else []),
-        "similarities": similarities,
-        "vector_available": vector_available,
+        "notes": [{
+            "document_id": pool[hit.key]["document_id"],
+            "chunk_id": hit.key,
+            "title": pool[hit.key]["title"],
+            "heading": pool[hit.key]["heading"],
+            "text": pool[hit.key]["text"],
+            "project": pool[hit.key]["project"],
+            "kind": pool[hit.key]["kind"],
+            "path": pool[hit.key]["path"],
+            "modified_at_utc": pool[hit.key]["modified_at_utc"],
+            "score": round(hit.score, 6),
+            "channels": hit.channels(),
+            **marks.labels(f"note:{pool[hit.key]['document_id']}"),
+        } for hit in shown],
+        "channels": (["notes_fts"] if word_scores else []) + (["notes_vector"] if similarities else []),
+        "confident": any(is_confident(hit, floor=confident_floor) for hit in shown),
     }
 
 

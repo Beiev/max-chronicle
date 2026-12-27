@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 
 from max_chronicle import service
 from max_chronicle.mcp_server import build_server
-from max_chronicle.memory import task_context
+from max_chronicle.memory import task_context, task_states
+from max_chronicle.store import config_from_manifest, open_connection
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +81,29 @@ def test_a_completed_or_cancelled_task_is_not_open(loaded_manifest) -> None:
             fact={"slot": "task.status", "value": "Cancelled", "kind": "decision"})
 
     assert [task["task_id"] for task in _context(loaded_manifest)["open_tasks"]] == ["launch"]
+
+
+def test_a_checkpoint_closes_its_task_and_a_later_one_reopens_it(loaded_manifest) -> None:
+    def handoff(status: str | None = None, **fields) -> dict:
+        checkpoint = {"goal": "Ship it", **fields, **({"status": status} if status else {})}
+        return service.record_event(loaded_manifest, {
+            "agent": "agent-a", "domain": "global", "project": "alpha", "task_id": "ship", "text": f"Handoff {status} {fields}",
+            "checkpoint": checkpoint})
+
+    def state() -> str:
+        config = config_from_manifest(loaded_manifest)
+        with open_connection(config) as connection:
+            return task_states(connection, config.identities, project="alpha")[0]["state"]
+
+    handoff(next_steps=["Test"])
+    assert state() == "active"
+    handoff("completed")
+    assert state() == "completed"
+    handoff()  # a postscript names nothing to do: the task stays closed
+    assert state() == "completed"
+    time.sleep(1.1)  # statements are ordered by the second they were recorded in
+    handoff(next_steps=["Second wave"])
+    assert state() == "active"
 
 
 def test_a_task_status_is_the_newest_visible_one_in_any_domain(loaded_manifest) -> None:

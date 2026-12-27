@@ -24,13 +24,17 @@ it and the old one stays inspectable.
   session. Confirmations by other agents keep every author.
 - **Fact.** A current assertion under a stable `slot` (`deployment.target`,
   `policy.capture`) with a `kind`: `observed`, `decision` or `assumption`. A fact
-  stays current until a newer one names it in `supersedes`; prose is never
-  promoted into a fact on its own.
+  stays current until a newer one names it in `supersedes`, or until it is
+  retired; prose is never promoted into a fact on its own.
 - **Checkpoint.** A task's handoff, attached to an event: goal, completed work,
-  verification actually run, open questions, next steps. The latest checkpoint is
-  what the next agent resumes from.
-- **Task.** A `project` plus a `task_id`, shared by every agent on the work. A task
-  is open until its `task.status` fact says `completed` or `cancelled`.
+  verification actually run, open questions, next steps, and the task's `status`.
+  The latest checkpoint is what the next agent resumes from.
+- **Task.** A `project` plus a `task_id`, shared by every agent on the work. It is
+  `active` or `blocked` until a checkpoint says `status: completed` or
+  `cancelled` (a `task.status` fact counts too; the newest statement wins), and a
+  later checkpoint with next steps reopens it. An open task without any record for
+  two weeks is `dormant`: it leaves the list of work, keeps its checkpoint, and
+  wakes with the next record. Silence never closes a task.
 - **Note.** A file an agent keeps on purpose (such as Claude's file memory),
   indexed section by section so every agent can recall it. Chronicle never writes
   to a note.
@@ -86,6 +90,12 @@ ID in the next assertion:
 
 ```json
 {"slot": "project.status", "value": "paused", "kind": "decision", "supersedes": "<current-fact-id>"}
+```
+
+A value that no longer holds and has no successor is taken out of its slot:
+
+```json
+{"slot": "project.status", "retire": true, "supersedes": "<current-fact-id>"}
 ```
 
 Chronicle retains the old assertion and its evidence. Stale replacements fail

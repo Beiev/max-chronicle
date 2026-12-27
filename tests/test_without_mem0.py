@@ -80,7 +80,7 @@ def test_0018_removes_the_mirror_and_keeps_everything_else(loaded_manifest, tmp_
 
     prepared = prepare_database(config, allow_upgrade=True)
 
-    assert [item.version for item in prepared.applied] == [18] and prepared.backup_path is not None
+    assert [item.version for item in prepared.applied] == [18, 19] and prepared.backup_path is not None
     assert prepared.compaction == "incremental_vacuum"
     with open_connection(config) as connection:
         assert connection.execute("SELECT name FROM sqlite_master WHERE name LIKE '%mem0%'").fetchall() == []
@@ -89,7 +89,7 @@ def test_0018_removes_the_mirror_and_keeps_everything_else(loaded_manifest, tmp_
         observation = json.loads(connection.execute("SELECT payload_json FROM event_observations").fetchone()[0])
         snapshot = json.loads(connection.execute("SELECT payload_json FROM snapshots").fetchone()[0])
         found = connection.execute("SELECT event_id FROM events_fts WHERE events_fts MATCH 'atlas'").fetchall()
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 18
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 19
         assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
@@ -119,10 +119,11 @@ def test_revert_18_brings_the_mirror_back_from_the_archive(chronicle_sandbox, lo
                                                  "category": "decision", "text": "Atlas launches on Friday"})
     store_snapshot(config, {"id": "s-new", "domain": "global", "title": "After 0018", "recent_ledger": [new["id"]]})
 
-    monkeypatch.setattr(sys, "argv", ["chronicle", "--manifest", str(chronicle_sandbox.manifest_path),
-                                      "migrate", "--revert", "18", "--archive", str(archive)])
-    assert cli.main() == 0
-    receipt = json.loads(capsys.readouterr().out)
+    for revert in (["19"], ["18", "--archive", str(archive)]):
+        monkeypatch.setattr(sys, "argv", ["chronicle", "--manifest", str(chronicle_sandbox.manifest_path),
+                                          "migrate", "--revert", *revert])
+        assert cli.main() == 0
+        receipt = json.loads(capsys.readouterr().out)
 
     assert receipt["schema_version"] == 17 and Path(receipt["backup_path"]).is_file()
     with connect(config.db_path) as connection:
@@ -144,7 +145,7 @@ def test_revert_18_brings_the_mirror_back_from_the_archive(chronicle_sandbox, lo
     assert not set(MEM0_KEYS) & set(json.loads(added["payload_json"]))
     assert new_snapshot["mem0_dump"] == {"enabled": False}
     # And up again.
-    assert [item.version for item in prepare_database(config, allow_upgrade=True).applied] == [18]
+    assert [item.version for item in prepare_database(config, allow_upgrade=True).applied] == [18, 19]
 
 
 def test_an_old_client_cannot_write_sync_state(loaded_manifest) -> None:
@@ -233,6 +234,7 @@ def _upgraded_from_v17(loaded_manifest, tmp_path: Path):
 
 def _revert_18(config, archive: Path) -> None:
     with connect(config.db_path) as connection:
+        revert_migration(connection, config, 19)
         revert_migration(connection, config, 18, archive=archive)
 
 

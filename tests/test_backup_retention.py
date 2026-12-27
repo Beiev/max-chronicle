@@ -170,3 +170,10 @@ def test_a_manifest_of_a_shape_never_written_is_unreadable(tmp_path, restore) ->
     _manifest(path, {"status": "ok", "restore_check": restore})
 
     assert find_backups(tmp_path)[0].good is None
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1])
+def test_removal_is_switched_on_only_by_a_real_boolean(value) -> None:
+    """``prune = "false"`` in TOML is a non-empty string, and used to turn removal on."""
+    with pytest.raises(ValueError, match="prune must be true or false"):
+        RetentionPolicy.from_mapping({"prune": value})

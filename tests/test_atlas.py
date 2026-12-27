@@ -594,3 +594,15 @@ def test_the_old_pages_lead_to_the_atlas(client, loaded_manifest) -> None:
     _record(loaded_manifest, "Something", project="alpha")
 
     assert 'href="/ui/atlas"' in client.get("/ui").text
+
+
+def test_the_page_searches_with_the_recall_of_the_agents(loaded_manifest) -> None:
+    event = service.record_event(loaded_manifest, {
+        "agent": "agent-a", "domain": "global", "project": "atlas", "text": "Invoices leave on Friday",
+        "why": "The bank closes the quarter"})
+
+    found = atlas.search_payload(loaded_manifest, "  quarter   invoices ")
+
+    assert found["hits"][0]["id"] == f"e:{event['id']}" and "quarter" in found["hits"][0]["match"]
+    assert atlas.search_payload(loaded_manifest, " ") == {"hits": [], "weak": False}
+    assert atlas.search_payload(loaded_manifest, "zzqx flurb")["hits"] == []

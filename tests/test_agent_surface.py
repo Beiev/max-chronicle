@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from max_chronicle import service
-from max_chronicle.agent_surface import GIST_CHARS, get_items, gist, index_view
+from max_chronicle.agent_surface import GIST_CHARS, get_items, gist, index_view, write_receipt
 from max_chronicle.mcp_server import build_server
 
 
@@ -94,6 +94,36 @@ def test_startup_with_a_task_returns_its_checkpoint(chronicle_sandbox, loaded_ma
     assert payload["task_context"]["cursor"]
 
 
+def test_a_task_is_told_once_and_a_return_gets_only_what_is_new(chronicle_sandbox, loaded_manifest) -> None:
+    def write(text: str, **fields) -> dict:
+        return service.record_event(loaded_manifest, {"agent": "agent-a", "domain": "global", "project": "alpha", "text": text, **fields})
+
+    write("Ship from the tag", task_id="ship", fact={"slot": "ship.from", "value": "the tag", "kind": "decision"})
+    for number in range(12):  # newer facts of the project must not push out the task's own
+        write(f"Rule {number}", fact={"slot": f"rule.{number}", "value": "yes", "kind": "decision"})
+    write("Half done", task_id="ship", why="The key arrives on Monday",
+          checkpoint={"goal": "Ship it", "next_steps": ["Test"], "status": "blocked"})
+    server = build_server(chronicle_sandbox.manifest_path)
+
+    async def start(**arguments) -> dict:
+        return json.loads((await server.call_tool("startup_bundle", {"project": "alpha", "task_id": "ship", **arguments}))
+                          .content[0].text)
+
+    first = asyncio.run(start(limit=5))
+    context = first["task_context"]
+    assert context["checkpoint"]["checkpoint"] == {"goal": "Ship it", "next_steps": ["Test"], "status": "blocked"}
+    assert context["checkpoint"]["why"] == "The key arrives on Monday"
+    assert [fact["slot"] for fact in context["current_facts"]] == ["ship.from"]
+    assert all("Half done" not in change.get("text", "") for change in context["changes"])
+    assert "rule.11 = yes" in first["brief"] and "rule.0" in first["brief"]  # by value and by name
+
+    again = asyncio.run(start(since=context["cursor"]))
+    assert "brief" not in again and again["task_context"] == {"changes": [], "cursor": context["cursor"]}
+    write("Key arrived", task_id="ship")
+    news = asyncio.run(start(since=context["cursor"]))["task_context"]
+    assert [change["text"] for change in news["changes"]] == ["Key arrived"]
+
+
 def test_startup_without_a_task_stays_the_brief(chronicle_sandbox) -> None:
     server = build_server(manifest_path=chronicle_sandbox.manifest_path, profile="chronicler")
 
@@ -109,26 +139,59 @@ def test_gist_flattens_and_cuts_on_a_character_budget() -> None:
     assert gist("short") == ("short", False) and gist(None) == (None, False)
 
 
-def test_index_view_keeps_flags_and_one_line_per_hit() -> None:
+def _hit(**fields) -> dict:
+    return {"event_id": "e1", "text": "Decided", "why": None, "checkpoint": "", "facts": [], "project": "alpha",
+            "task_id": None, "agent": "claude", "category": "decision", "occurred_at_utc": "2026-10-01T10:00:00Z",
+            "source_files": [], "score": 0.9, "channels": {"words": [], "coverage": 0.0, "vector_similarity": None},
+            "provenance": {"big": "x" * 999}, **fields}
+
+
+def test_index_view_is_one_list_best_first_a_line_per_hit() -> None:
     response = {
-        "query": "cache", "project": "alpha",
-        "results": [{"event_id": "e1", "text": "Decided to clear the cache " + "y" * 500, "why": "stale builds",
-                     "project": "alpha", "task_id": None, "agent": "claude", "category": "decision",
-                     "occurred_at_utc": "2026-10-01T10:00:00Z", "source_files": ["/tmp/a"],
-                     "channels": {"fts_rank": 0, "vector_similarity": 0.71234}, "provenance": {"big": "x" * 999}}],
-        "notes": [{"document_id": "d1", "title": "Cache", "heading": "Rule", "text": "Clear it…",
-                   "project": None, "modified_at_utc": "2026-09-01T00:00:00Z",
-                   "channels": {"fts_rank": None, "vector_similarity": 0.6}}],
-        "no_confident_match": True, "relaxed": False, "degraded": False, "hint": "verify",
+        "query": "clear cache rule", "project": "alpha",
+        "results": [_hit(text="Opening. " * 60 + "Decided to clear the cache first. " + "y " * 100, score=0.7,
+                         channels={"words": ["clear", "cache"], "coverage": 0.6, "vector_similarity": 0.71234})],
+        "notes": [{"document_id": "d1", "title": "Cache", "heading": "Rule", "text": "Clear it.", "project": None,
+                   "modified_at_utc": "2026-09-01T00:00:00Z", "score": 0.9,
+                   "channels": {"words": ["clear"], "coverage": 0.3, "vector_similarity": 0.6}}],
+        "no_confident_match": True, "degraded": False, "hint": "verify",
     }
 
     view = index_view(response)
 
-    hit = view["results"][0]
-    assert hit["id"] == "event:e1" and hit["truncated"] and hit["evidence_files"] == 1
-    assert hit["match"] == {"words": True, "similarity": 0.712} and "provenance" not in hit
-    assert view["notes"][0]["id"] == "note:d1" and view["notes"][0]["truncated"]
+    note, event = view["results"]
+    assert note == {"id": "note:d1", "when": "2026-09-01", "title": "Cache", "section": "Rule", "text": "Clear it.",
+                    "match": "1 of 3 words (clear); meaning 0.60", "trust": "note"}
+    assert event["id"] == "event:e1" and "clear the cache first" in event["text"] and event["more"] is True
+    assert event["match"] == "2 of 3 words (clear, cache); meaning 0.71" and "provenance" not in event
     assert view["no_confident_match"] is True and view["hint"] == "verify" and "get_memory" in view["next"]
+    assert [hit["id"] for hit in index_view(response, limit=1)["results"]] == ["note:d1"]
+
+
+def test_a_hit_shows_the_field_that_answers() -> None:
+    checkpointed = _hit(text="Handoff.", checkpoint="Wired the decoder. Ask about the quokka licence.")
+    decided = _hit(facts=[{"id": "f1", "slot": "backup.retention", "value": "7 daily"}])
+
+    from_checkpoint = index_view({"query": "quokka licence", "results": [checkpointed]})["results"][0]
+    from_fact = index_view({"query": "backup retention", "results": [decided]})["results"][0]
+
+    assert from_checkpoint["from"] == "checkpoint" and "quokka licence" in from_checkpoint["text"]
+    assert from_fact["from"] == "fact" and from_fact["text"] == "backup.retention = 7 daily"
+    assert from_fact["fact"] == "fact:f1"  # what `fact.supersedes` asks for
+
+
+def test_a_write_answers_with_a_receipt_not_with_the_record() -> None:
+    stored = {"id": "e1", "observation_id": "o1", "fact_id": None, "chronicle_status": "stored", "text": "long " * 300,
+              "project": "alpha", "category": "note", "memory_guard": {"visibility": "default", "signals": [1, 2]},
+              "chronicle_db_path": "/home/x/chronicle.db", "chronicle_error": None,
+              "evidence": [{"path": "/a", "status": "archived"}, {"path": "b", "status": "missing", "sha256": None}]}
+
+    receipt = write_receipt(stored)
+
+    assert receipt == {"chronicle_status": "stored", "id": "e1", "observation_id": "o1", "project": "alpha",
+                       "category": "note", "evidence_not_archived": [{"path": "b", "status": "missing"}]}
+    quarantined = write_receipt(stored | {"memory_guard": {"visibility": "raw_only", "reason": "Looks like chatter."}})
+    assert quarantined["quarantined"] == "Looks like chatter."
 
 
 def test_recall_over_mcp_defaults_to_the_index_and_full_on_request(chronicle_sandbox, loaded_manifest) -> None:
