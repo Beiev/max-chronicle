@@ -51,7 +51,8 @@ FRAMING = (
 PROTOCOL = (
     "Continue a task with startup_bundle(project, task_id): it returns the checkpoint and what changed.",
     "Recall with query_memory(query, project): keywords, a question or a fact's name; get_memory(ids) gives full records.",
-    "Record decisions with their why, milestones and findings with record_event; a rule or current value goes in a fact.",
+    "Record decisions with their why, milestones and findings with record_event: because_of names the records it rests on, "
+    "replaces the ones it puts out of date. A rule or current value goes in a fact.",
     "Hand over with a checkpoint: completed, verification, open questions, next steps. When a task is finished, "
     "its last checkpoint says status completed.",
 )
@@ -131,7 +132,7 @@ def _facts(
     where, params = identities.scope(project=project).where(
         domain="f.domain", project="f.project", task="f.task_id", project_or_unset=True,
     )
-    if stale:  # set by an event the operator marked out of date
+    if stale:  # set by an event that no longer holds
         where += f" AND f.event_id NOT IN ({', '.join('?' for _ in stale)})"
         params = (*params, *sorted(stale))
     # A project's own facts come first; the unscoped brief is newest first, or
@@ -195,7 +196,8 @@ def _pins(
 ) -> list[dict[str, Any]]:
     """What the operator pinned in the Atlas: this project's, then memories without one; latest pin first.
 
-    A stale memory is not shown, nor one hidden since.
+    A stale memory is not shown, nor one hidden since. One that a newer record
+    replaces says so: only the operator takes a pin down.
     """
     pins = []
     for target, _mark in sorted(marks.pinned.items(), key=lambda item: item[1].seq, reverse=True):
@@ -212,7 +214,8 @@ def _pins(
             continue
         owner = identities.project(row["project"])
         if project is None or owner is None or owner == project:
-            pins.append({"kind": kind, "id": key, "text": row[0], "project": owner})
+            pins.append({"kind": kind, "id": key, "text": row[0], "project": owner,
+                         "replaced_by": marks.labels(target).get("replaced_by")})
     if project is not None:
         pins.sort(key=lambda pin: pin["project"] is None)  # stable: latest first within each
     return pins[:BRIEF_PINS]
@@ -229,7 +232,7 @@ def _decisions(
         # this project's: it showed up in every project's brief.
         task="e.task_id", project_or_unset=False,
     )
-    if stale:  # the operator marked them out of date
+    if stale:  # the operator marked them out of date, or a newer record replaces them
         where += f" AND e.id NOT IN ({', '.join('?' for _ in stale)})"
         params = (*params, *sorted(stale))
     rows = connection.execute(
@@ -270,9 +273,16 @@ def _warnings(connection: sqlite3.Connection, now: datetime,
     return warnings
 
 
+def _outdated_checkpoint(marks: curation.Marks, event_id: str | None) -> str:
+    labels = marks.labels(f"event:{event_id}")
+    if "stale" in labels:
+        return " [checkpoint marked stale]"
+    return f" [checkpoint replaced by {labels['replaced_by']}]" if "replaced_by" in labels else ""
+
+
 def _render(
     project: str | None, how: str, holdings: str, pins: list, states: list, facts: list, decisions: list,
-    warnings: list[str], clean: _Cleaner, stale: frozenset[str] = frozenset(), *, for_task: bool = False,
+    warnings: list[str], clean: _Cleaner, marks: curation.Marks, *, for_task: bool = False,
 ) -> list[tuple[str, list[str]]]:
     heading = (
         f"Project: {clean(project)} ({'from the working directory' if how != 'given' else 'as requested'}). {holdings}"
@@ -281,7 +291,7 @@ def _render(
     sections: list[tuple[str, list[str]]] = [("", [FRAMING, heading.strip()])]
     sections.append(("Pinned by the operator", [
         _line(clean(pin["text"]), prefix=f"[{clean(pin['project'])}] " if pin["project"] and not project else "",
-              suffix=f" ({pin['kind']} {pin['id']})")
+              suffix=f" ({pin['kind']} {pin['id']}{', replaced by ' + pin['replaced_by'] if pin['replaced_by'] else ''})")
         for pin in pins
     ]))
     at_work = [task for task in states if task["state"] in OPEN_TASK_STATES][:BRIEF_TASKS]
@@ -290,8 +300,8 @@ def _render(
         _line(clean(task["goal"]), prefix=f"{clean(task['project'])}/{clean(task['task_id'])} "
               f"({clean(task['agent'])}, {_short_time(task['last_activity_utc'])}"
               f"{', blocked' if task['state'] == 'blocked' else ''}): ",
-              # an open task stays; its last checkpoint is what the operator marked out of date
-              suffix=" [checkpoint marked stale]" if task.get("event_id") in stale else "")
+              # an open task stays; its last checkpoint is what no longer holds
+              suffix=_outdated_checkpoint(marks, task.get("event_id")))
         + ("\n  " + _line(clean("; ".join(step.rstrip(".") for step in task["next_steps"])), prefix="next: ")
            if task["next_steps"] else "")
         for task in at_work
@@ -360,13 +370,13 @@ def build_brief(
         marks = curation.marks(connection)
         pins = _pins(connection, identities, resolved, marks)
         states = task_states(connection, identities, project=resolved, now=now)
-        stale = frozenset(target[6:] for target in marks.stale if target.startswith("event:"))
+        stale = frozenset(target[6:] for target in (*marks.stale, *marks.replaced) if target.startswith("event:"))
         facts = _facts(connection, identities, resolved, stale)
         decisions = _decisions(connection, identities, resolved, now, stale)
         warnings = _warnings(connection, now)
         holdings = _holdings(connection, identities, resolved, len([f for f in facts if f["project"]]), states) if resolved else ""
     clean = _Cleaner()
-    sections = _render(resolved, how, holdings, pins, states, facts, decisions, warnings, clean, stale, for_task=for_task)
+    sections = _render(resolved, how, holdings, pins, states, facts, decisions, warnings, clean, marks, for_task=for_task)
     omitted = max(len(warnings) - BRIEF_WARNINGS, 0)
     # Over budget: the oldest items go first, and no section starves the others:
     # decisions and facts down to a few of each, then the names of the other

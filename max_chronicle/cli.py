@@ -303,6 +303,8 @@ def cmd_record(args: argparse.Namespace) -> int:
         "fact": json.loads(Path(args.fact_file).read_text()) if args.fact_file else None,
         "text": args.text,
         "why": args.why,
+        "because_of": args.because_of,
+        "replaces": args.replaces,
         "source_files": args.source_file or [],
     }
     stored = record_event(
@@ -1029,6 +1031,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_record.add_argument("--checkpoint-file", default=None, help="JSON handoff: goal, completed, verification, open_questions, next_steps")
     p_record.add_argument("--fact-file", default=None, help="JSON assertion: slot, value, kind, optional supersedes")
     p_record.add_argument("--why", default=None, help="Reason or context")
+    p_record.add_argument("--because-of", action="append", metavar="ID",
+                          help="A record this one rests on: event:<id>, fact:<id> or note:<id>; repeat for more")
+    p_record.add_argument("--replaces", action="append", metavar="ID",
+                          help="An event that no longer holds because of this one; repeat for more")
     p_record.add_argument("--source-file", action="append", help="Source file path")
     p_record.set_defaults(handler=cmd_record)
 

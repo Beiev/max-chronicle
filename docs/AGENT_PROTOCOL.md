@@ -56,25 +56,25 @@ Arguments: `domain`, `agent`, `title`, `focus`, `capture`, `limit`, `compact`, `
 
 ### `query_memory`
 
-Recall: start here for 'what do we know about X'. A few keywords or a question, in any language: records are ranked by meaning and by how many of the words they hold, so extra words do no harm. One list, best first, of recorded events and notes; each hit is one line: the passage that answers (`from` names the field when it is not the text), how it matched, the current `fact` it set, and `trust` (evidence: a source file was archived; confirmed: more than one agent recorded it; assertion: one agent's word; assumption; note). `get_memory(ids)` returns the whole records you pick. `stale`: the operator marked it out of date. `no_confident_match`: nothing matches strongly, take the hits as leads. `degraded`: a channel was skipped. An empty result does not prove the memory is absent.
+Recall: start here for 'what do we know about X'. A few keywords or a question, in any language: records are ranked by meaning and by how many of the words they hold, so extra words do no harm. One list, best first, of recorded events and notes; each hit is one line: the passage that answers (`from` names the field when it is not the text), how it matched, the current `fact` it set, and `trust` (evidence: a source file was archived; confirmed: more than one agent recorded it; assertion: one agent's word; assumption; note). `get_memory(ids)` returns the whole records you pick. `stale`: the operator marked it out of date; `replaced_by`: a newer record holds instead. `no_confident_match`: nothing matches strongly, take the hits as leads. `degraded`: a channel was skipped. An empty result does not prove the memory is absent.
 
 Arguments: `query` (required), `domain`, `limit`, `project`, `task_id`, `detail`.
 
 ### `get_memory`
 
-Full records for ids that query_memory (or a brief) returned: `event:<id>` gives the event with its why, checkpoint or fact, evidence files and provenance; `note:<id>` gives the whole indexed note; `fact:<id>` gives a fact with the event that asserted it. A record the operator marked carries `pinned` or `stale`. Up to 20 ids; ids that name nothing come back in `missing`.
+Full records for ids that query_memory (or a brief) returned: `event:<id>` gives the event with its why, checkpoint or fact, evidence files and provenance; `note:<id>` gives the whole indexed note; `fact:<id>` gives a fact with the event that asserted it. A record the operator marked carries `pinned` or `stale`; `replaced_by` names the record that holds instead. `links` are its neighbours: what it rests on, replaces or mentions, and what came of it; `trace` follows them all the way to the reasons (why) or the results (effect). Up to 20 ids; ids that name nothing come back in `missing`.
 
-Arguments: `ids` (required).
+Arguments: `ids` (required), `trace`.
 
 ### `record_event`
 
-Write a durable event: a decision, milestone, finding or handoff, with `why` and `source_files` as evidence (archived, secrets redacted). `fact` sets, replaces or retires a current value under a slot; `checkpoint` hands a task over (needs project and task_id), and with status `completed` closes it. Unknown but well-formed categories are stored as `note`. No prior call is required. When you continue a task, read its checkpoint with `startup_bundle(project, task_id)` first.
+Write a durable event: a decision, milestone, finding or handoff, with `why` and `source_files` as evidence (archived, secrets redacted). `fact` sets, replaces or retires a current value under a slot; `checkpoint` hands a task over (needs project and task_id), and with status `completed` closes it. `because_of` names the records this one rests on, `replaces` those it puts out of date. Unknown but well-formed categories are stored as `note`. No prior call is required. When you continue a task, read its checkpoint with `startup_bundle(project, task_id)` first.
 
-Arguments: `text` (required), `why`, `domain`, `category`, `project`, `agent`, `source_files`, `task_id`, `session_id`, `request_id`, `checkpoint`, `fact`.
+Arguments: `text` (required), `why`, `domain`, `category`, `project`, `agent`, `source_files`, `task_id`, `session_id`, `request_id`, `checkpoint`, `because_of`, `replaces`, `fact`.
 
 ### `recent_events`
 
-Cheap latest-N feed of Chronicle events for a domain — situational awareness without search; an event the operator marked carries `pinned` or `stale`. For 'what do we know about X' use query_memory instead.
+Cheap latest-N feed of Chronicle events for a domain — situational awareness without search; an event the operator marked carries `pinned` or `stale`, a replaced one `replaced_by`. For 'what do we know about X' use query_memory instead.
 
 Arguments: `domain`, `limit`.
 

@@ -90,7 +90,7 @@ _VISIBLE = f"e.visibility != 'raw_only' AND o.visibility != 'raw_only' AND {_NOT
 _SHOWN_EVENT = ("e.visibility != 'raw_only' AND EXISTS (SELECT 1 FROM event_observations o "
                 f"WHERE o.event_id = e.id AND o.visibility != 'raw_only') AND {_NOT_ATLAS}")
 # Identifiers and paths of a record: never free text, so never redacted (as when it was written).
-_ITEM_IDENTIFIERS = _UNREDACTED_ENTRY_KEYS | {"path", "event_id", "observation_id", "pinned", "stale"}
+_ITEM_IDENTIFIERS = _UNREDACTED_ENTRY_KEYS | {"path", "event_id", "observation_id", "pinned", "stale", "replaced_by"}
 
 try:
     _dot = math.sumprod  # Python 3.12+: one C loop per pair

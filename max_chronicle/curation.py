@@ -9,6 +9,9 @@ one more event. What holds now is the latest action on each memory:
   has none.
 - A **stale** memory stays in recall, marked as such and ranked lower, and
   leaves the brief.
+- A memory another record **replaces** (``links``) is not a mark of the operator,
+  but reads as one: ranked lower, out of the brief's decisions, and it names
+  the record in its place.
 - A **copy**, a memory that says what another one of its kind says (at
   ``DUPLICATE_MIN`` or more by meaning), is hidden. An event is hidden as a
   quarantined one is, by its visibility, so every path that reads events
@@ -28,6 +31,7 @@ import re
 import sqlite3
 from typing import Any
 
+from . import links
 from .store import (
     ChronicleConfig,
     config_from_manifest,
@@ -42,7 +46,7 @@ SOURCE_KIND = "chronicle_atlas"
 OPERATOR = "operator"
 # Above this, two memories say the same thing (the Atlas offers them as duplicates).
 DUPLICATE_MIN = 0.995
-# A stale memory's relevance counts this much in recall: still found, behind current ones.
+# The relevance of a stale or replaced memory counts this much in recall: still found, behind current ones.
 STALE_WEIGHT = 0.5
 # action: (mark, set or cleared)
 ACTIONS = {
@@ -97,6 +101,11 @@ class Marks:
     pinned: dict[str, Mark] = field(default_factory=dict)
     stale: dict[str, Mark] = field(default_factory=dict)
     copies: dict[str, Mark] = field(default_factory=dict)
+    replaced: dict[str, links.Replacement] = field(default_factory=dict)
+
+    def outdated(self, target: str) -> bool:
+        """Whether *target* no longer holds: the operator said so, or a newer record replaces it."""
+        return target in self.stale or target in self.replaced
 
     def table(self, mark: str) -> dict[str, Mark]:
         return {"pinned": self.pinned, "stale": self.stale, "copy": self.copies}[mark]
@@ -106,12 +115,14 @@ class Marks:
         return {target[5:] for target in self.copies if target.startswith("note:")}
 
     def labels(self, target: str) -> dict[str, Any]:
-        """What an agent is told about *target*: ``pinned`` and ``stale``, when they hold."""
+        """What an agent is told about *target*: ``pinned``, ``stale`` and ``replaced_by``, when they hold."""
         labels = {}
         if target in self.pinned:
             labels["pinned"] = self.pinned[target].public()
         if target in self.stale:
             labels["stale"] = self.stale[target].public()
+        if target in self.replaced:
+            labels["replaced_by"] = f"event:{self.replaced[target].by}"
         return labels
 
     def copies_of(self, original: str) -> list[tuple[str, Mark]]:
@@ -154,6 +165,7 @@ def marks(connection: sqlite3.Connection, *, without: str | None = None) -> Mark
             table[target] = Mark(row["recorded_at_utc"], row["actor"], row["id"], seq=row["seq"])
         elif isinstance(of, str) and _TARGET.fullmatch(of):
             table[target] = Mark(row["recorded_at_utc"], row["actor"], row["id"], of, seq=row["seq"])
+    current.replaced = links.replacements(connection, stale=current.stale)
     return current
 
 
@@ -164,7 +176,7 @@ def read_marks(config: ChronicleConfig) -> Marks:
 
 def annotate(entries: Iterable[dict[str, Any]], current: Marks, *, kind: str = "event",
              key: str = "id") -> None:
-    """Add ``pinned`` and ``stale`` to each entry whose memory carries them, in place."""
+    """Add ``pinned``, ``stale`` and ``replaced_by`` to each entry whose memory carries them, in place."""
     for entry in entries:
         identifier = str(entry.get(key) or "")
         target = identifier if identifier.startswith(f"{kind}:") else f"{kind}:{identifier}"

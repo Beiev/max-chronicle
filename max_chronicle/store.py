@@ -35,6 +35,7 @@ from .db import (
 )
 from .identity import Registry
 from .lexical import Term, any_query, query_terms, strict_query
+from .links import RELATIONS
 from .redaction import redact
 
 
@@ -1137,6 +1138,7 @@ def _event_row_to_entry(row: sqlite3.Row) -> dict[str, Any]:
         "session_id": payload.get("session_id"),
         "checkpoint": payload.get("checkpoint"),
         "fact": payload.get("fact"),
+        **{relation: payload[relation] for relation in RELATIONS if payload.get(relation)},
         "recorded_at": row["occurred_at_utc"],
         "agent": payload.get("agent") or row["actor"],
         "branch": payload.get("branch"),

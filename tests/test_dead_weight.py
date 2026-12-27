@@ -230,7 +230,7 @@ def test_revert_17_brings_back_what_it_dropped_from_the_archive(chronicle_sandbo
                             "title": "Stored again", "recent_ledger": []})
 
     # 0017 and 0018 came in one upgrade, so one copy serves both ways back, the newest first.
-    for version, *source in (("19",), ("18", "--archive", str(archive)), ("17", "--archive", str(archive))):
+    for version, *source in (("20",), ("19",), ("18", "--archive", str(archive)), ("17", "--archive", str(archive))):
         monkeypatch.setattr(sys, "argv", ["chronicle", "--manifest", str(chronicle_sandbox.manifest_path),
                                           "migrate", "--revert", version, *source])
         assert cli.main() == 0
@@ -268,7 +268,7 @@ def test_revert_17_brings_back_what_it_dropped_from_the_archive(chronicle_sandbo
     assert new_ledger == [new["id"]] and [tuple(row) for row in indexed] == [("s-new",)]
     assert restored_again["title"] == "Stored again"
     # And up again.
-    assert [item.version for item in prepare_database(config, allow_upgrade=True).applied] == [17, 18, 19]
+    assert [item.version for item in prepare_database(config, allow_upgrade=True).applied] == [17, 18, 19, 20]
 
 
 def test_revert_17_refuses_without_the_right_archive(loaded_manifest, tmp_path) -> None:
