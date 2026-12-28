@@ -18,7 +18,10 @@ evidence. Use the same `project` and `task_id` as every other agent on the work.
 3. **Record.** `record_event` for decisions, milestones and findings, with `why`
    and `source_files`. A rule or current value goes in `fact` with a slot; replace
    one with `fact.supersedes`, take out one that no longer holds with
-   `fact.retire`. Reuse `request_id` unchanged on a retry.
+   `fact.retire`. Reuse `request_id` unchanged on a retry. When two records
+   disagree and nothing decides between them, or the work waits for a word of the
+   operator, put the question in `ask` with the answer you suggest; it waits on
+   the operator's page and comes back as a decision on the task.
 4. **Hand off.** Before switching context, record a `checkpoint`: completed work,
    verification actually run, open questions, next steps. When the task is
    finished, its last checkpoint says `status: completed`.
@@ -68,9 +71,9 @@ Arguments: `ids` (required), `trace`.
 
 ### `record_event`
 
-Write a durable event: a decision, milestone, finding or handoff, with `why` and `source_files` as evidence (archived, secrets redacted). `fact` sets, replaces or retires a current value under a slot; `checkpoint` hands a task over (needs project and task_id), and with status `completed` closes it. `because_of` names the records this one rests on, `replaces` those it puts out of date. Unknown but well-formed categories are stored as `note`. No prior call is required. When you continue a task, read its checkpoint with `startup_bundle(project, task_id)` first.
+Write a durable event: a decision, milestone, finding or handoff, with `why` and `source_files` as evidence (archived, secrets redacted). `fact` sets, replaces or retires a current value under a slot; `checkpoint` hands a task over (needs project and task_id), and with status `completed` closes it. `because_of` names the records this one rests on, `replaces` those it puts out of date; `ask` puts a question to the operator. Unknown but well-formed categories are stored as `note`. No prior call is required. When you continue a task, read its checkpoint with `startup_bundle(project, task_id)` first.
 
-Arguments: `text` (required), `why`, `domain`, `category`, `project`, `agent`, `source_files`, `task_id`, `session_id`, `request_id`, `checkpoint`, `because_of`, `replaces`, `fact`.
+Arguments: `text` (required), `why`, `domain`, `category`, `project`, `agent`, `source_files`, `task_id`, `session_id`, `request_id`, `checkpoint`, `because_of`, `replaces`, `ask`, `fact`.
 
 ### `recent_events`
 

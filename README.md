@@ -104,6 +104,10 @@ anything is stored.
   checkpoint history, facts with every value a slot had, search that says why each
   hit matched, and single records with their evidence. Read-only, no script,
   answered only on this machine.
+- **What waits for you:** `http://127.0.0.1:<port>/ui/waiting` is one list of what
+  only the operator can settle: records that disagree, questions agents asked with
+  the answer they suggest, tasks that can be closed. One press answers, one more
+  takes it back; it is empty most of the time. English and Russian.
 - **Atlas:** `http://127.0.0.1:<port>/ui/atlas` draws the whole memory as a sky to
   turn around in three dimensions, or as a flat map: every project a galaxy of
   its own form (a spiral while it is being written, a great ball once it has

@@ -52,7 +52,8 @@ PROTOCOL = (
     "Continue a task with startup_bundle(project, task_id): it returns the checkpoint and what changed.",
     "Recall with query_memory(query, project): keywords, a question or a fact's name; get_memory(ids) gives full records.",
     "Record decisions with their why, milestones and findings with record_event: because_of names the records it rests on, "
-    "replaces the ones it puts out of date. A rule or current value goes in a fact.",
+    "replaces the ones it puts out of date. A rule or current value goes in a fact. What only the operator can settle "
+    "goes in ask, with the answer you suggest.",
     "Hand over with a checkpoint: completed, verification, open questions, next steps. When a task is finished, "
     "its last checkpoint says status completed.",
 )

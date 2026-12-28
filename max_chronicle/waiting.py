@@ -281,10 +281,10 @@ def _made(connection: sqlite3.Connection, request_id: str | None, key: str, said
 
 
 def _text(row: Row, said: str) -> str:
-    """The answer in the words of the history; an answer an agent carries out says what was asked."""
+    """The answer in the words of the history. One that an agent carries out begins with it: a brief cuts long lines."""
     if row.ask is not None and not row.settles and said != "later":
         answer = row.words["suggest"] if said == "yes" else row.words.get("other") or "No, leave it as it is"
-        return f"The operator answered “{row.words['question']}” ({row.key}): {answer}."
+        return f"The operator's answer: {answer}. The question: “{row.words['question']}” ({row.key})."
     asked = f"“{row.words['question']}” ({row.key})" if row.ask is not None else {
         "silent": f"the {len(row.tasks)} silent tasks of {row.project}", "silent_few": f"{len(row.tasks)} tasks of silent projects",
         "finished": f"{len(row.tasks)} tasks with nothing left to do"}[row.rule]

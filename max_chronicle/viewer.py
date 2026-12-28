@@ -389,6 +389,12 @@ def item_page(manifest: dict[str, Any], identifier: str) -> str | None:
         fact = item["fact"]
         parts.append(f"<h2>Fact</h2><div class=\"card\">{_link('/ui/facts?' + urlencode({'slot': fact.get('slot', '')}), fact.get('slot'))}"
                      f" = {_e(fact.get('value'))} <span class=\"pill\">{_e(fact.get('kind'))}</span></div>")
+    if item.get("ask"):
+        answer = item.get("answer")
+        said = (f"{_event_link(answer['event'][6:], answer['said'])}, {_when(answer['since'])}" if isinstance(answer, dict)
+                else _link("/ui/waiting", answer))
+        parts.append(f"<h2>Question to the operator</h2><div class=\"card\">{_e(item['ask'].get('question'))}<br>"
+                     f"<span class=\"muted\">suggested: {_e(item['ask'].get('suggest'))}</span><br>Answer: {said}</div>")
     parts.append(_links_html(item))
     if item.get("source_files"):
         parts.append("<h2>Evidence files</h2>" + _list([str(path) for path in item["source_files"]]))

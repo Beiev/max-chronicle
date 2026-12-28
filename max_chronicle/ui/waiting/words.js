@@ -135,29 +135,35 @@ export class Words {
     return [["yes", suggest], ...other, ["later", this.say.later]];
   }
 
+  /** What was asked, closed with a mark, so that another sentence can follow. @param {string} text */
+  ended(text) { return /[.?!…]$/.test(text) ? text : `${text}.`; }
+
+  /** What became of a project's tasks. @param {string} project @param {string} did */
+  of(project, did) { return `${project}: ${did.charAt(0).toLowerCase()}${did.slice(1)}`; }
+
   /** What an answer did, on one line. @param {Row} row @param {Said} said @param {number} [now] */
   outcome(row, said, now = Date.now()) {
-    const question = this.question(row), n = row.tasks?.count ?? 0;
+    const question = this.ended(this.question(row)), n = row.tasks?.count ?? 0;
     const label = this.answers(row).find(([one]) => one === said)?.[1] ?? "";
-    const asked = row.rule === "ask" ? `${question} ${label}.` : `${question}.`;
+    const asked = row.rule === "ask" ? `${question} ${label}.` : question;
     if (said === "later") {
       const day = this.date(new Date(now + LATER_DAYS * 86400e3).toISOString());
-      return `${row.rule === "ask" ? question : asked} ${this.fill(this.say.off, { day })}`;
+      return `${question} ${this.fill(this.say.off, { day })}`;
     }
     if (said === "old") return `${question} ${this.say.olderHolds}`;
     if (said === "no") return row.rule === "ask" ? asked : `${asked} ${label}.`;
     if (!row.settles) return `${asked} ${this.say.forAgent}`;
     if (row.section === "differ") return `${asked} ${this.say.replaced}`;
     const did = this.count(row.state === "dormant" ? this.say.rested : this.say.closed, n);
-    return row.rule === "ask" ? `${question} ${did}` : row.project ? `${row.project}: ${did}` : did;
+    return row.rule === "ask" ? `${question} ${did}` : row.project ? this.of(row.project, did) : did;
   }
 
   /** An answer given earlier, on one line. @param {Answered} one */
   earlier(one) {
     const label = one.said === "old" ? this.say.olderHolds : one.said === "later" ? `${this.say.later}.` : `${one.label || this.say.leave}.`;
-    const project = one.key.startsWith("silent:") ? `${one.key.slice(7)}: ` : "";
     const did = one.state ? this.count(one.state === "dormant" ? this.say.rested : this.say.closed, one.tasks) : label;
-    return `${this.date(one.when)} · ${one.question ? `${one.question} ` : project}${did}`;
+    const told = one.question ? `${this.ended(one.question)} ${did}` : one.key.startsWith("silent:") ? this.of(one.key.slice(7), did) : did;
+    return `${this.date(one.when)} · ${told}`;
   }
 
   /** How many tasks are at work and asleep now, and how many were. @param {{ work: number, asleep: number }} now @param {{ work: number, asleep: number }} was */

@@ -8,13 +8,17 @@ import json
 
 import pytest
 
-from max_chronicle import curation, edits, service, waiting
+from starlette.testclient import TestClient
+
+from max_chronicle import atlas, curation, edits, service, viewer, waiting
 from max_chronicle.agent_surface import get_items, index_view
 from max_chronicle.brief import build_brief
+from max_chronicle.mcp_server import build_server
 from max_chronicle.memory import task_context, task_states
 from max_chronicle.recall import query_memory
 from max_chronicle.store import config_from_manifest, open_connection
 
+BASE = "http://127.0.0.1:8093"
 NOW = datetime.now(timezone.utc)
 COUNTER = count(1)
 ASK = {"question": "Delete the old export?", "suggest": "Delete it", "other": "Keep it"}
@@ -96,7 +100,7 @@ def test_an_answer_for_an_agent_is_a_decision_on_its_task(loaded_manifest) -> No
     context = task_context(loaded_manifest, domain=None, project="demo", task_id="disk")
     assert "Delete it" in context["changes"][-1]["text"] or "Delete it" in context["changes"][0]["text"]
     brief = build_brief(loaded_manifest, project="demo")["text"]
-    assert "The operator answered “Delete the old export?”" in brief and "Delete it." in brief
+    assert "The operator's answer: Delete it. The question: “Delete the old export?”" in brief
     item = get_items(loaded_manifest, [asked])["items"][0]
     assert item["answer"]["said"] == "Delete it" and item["answer"]["event"] == done["record"]
     answer = get_items(loaded_manifest, [done["record"]])["items"][0]
@@ -107,7 +111,7 @@ def test_an_answer_for_an_agent_is_a_decision_on_its_task(loaded_manifest) -> No
 def test_the_other_answer_is_told_in_its_own_words(loaded_manifest) -> None:
     asked = _record(loaded_manifest, "The export takes 200 GB", ask=ASK)
     done = _say(loaded_manifest, asked, "no")
-    assert get_items(loaded_manifest, [done["record"]])["items"][0]["text"].endswith("Keep it.")
+    assert get_items(loaded_manifest, [done["record"]])["items"][0]["text"].startswith("The operator's answer: Keep it.")
     plain = _record(loaded_manifest, "Another", ask={"question": "Publish?", "suggest": "Publish"})
     assert "No, leave it as it is." in get_items(loaded_manifest, [_say(loaded_manifest, plain, "no")["record"]])["items"][0]["text"]
 
@@ -386,3 +390,67 @@ def test_the_language_of_the_page_comes_from_the_manifest(loaded_manifest) -> No
     assert _page(loaded_manifest)["language"] == "en"
     loaded_manifest.setdefault("settings", {})["language"] = "ru"
     assert _page(loaded_manifest)["language"] == "ru"
+
+
+# ---------------------------------------------------------------------------
+# The page and its server
+# ---------------------------------------------------------------------------
+
+
+def _client(sandbox, profile: str) -> TestClient:
+    return TestClient(build_server(manifest_path=sandbox.manifest_path, profile=profile).streamable_http_app(), base_url=BASE)
+
+
+def test_the_page_answers_through_the_server_and_only_from_itself(chronicle_sandbox, loaded_manifest) -> None:
+    asked = _record(loaded_manifest, "The export takes 200 GB", ask=ASK)
+    _task(loaded_manifest, "done", days=3, next_steps=[])
+    with _client(chronicle_sandbox, "chronicler") as client:
+        assert "/ui/static/waiting/waiting.js" in client.get("/ui/waiting").text
+        for name in ("waiting.js", "words.js", "waiting.css"):
+            assert client.get(f"/ui/static/waiting/{name}").status_code == 200
+        assert client.get("/ui/static/waiting/main.js").status_code == 404
+        page = client.get("/ui/api/waiting").json()
+        assert [row["key"] for row in page["rows"]] == [asked, "finished"]
+        headers = {"origin": BASE, "content-type": "application/json", "x-chronicle-token": page["actions"]["token"]}
+        body = {"action": "answer", "target": asked, "said": "yes", "seen": page["rows"][0]["seen"]}
+
+        def post(body: dict, **changed) -> int:
+            return client.post("/ui/api/atlas/action", json=body, headers=headers | changed).status_code
+
+        assert post(body, origin="http://evil.example") == 403 and post(body, **{"x-chronicle-token": "no"}) == 403
+        assert post(body | {"said": "perhaps"}) == 400
+        assert post({"action": "answer", "target": "finished", "said": "yes", "seen": "0"}) == 409
+        assert len(client.get("/ui/api/waiting").json()["rows"]) == 2
+        assert post(body) == 200 and post(body) == 404
+        assert [row["key"] for row in client.get("/ui/api/waiting").json()["rows"]] == ["finished"]
+
+
+def test_a_read_only_server_shows_what_waits_and_takes_no_answer(chronicle_sandbox, loaded_manifest) -> None:
+    _record(loaded_manifest, "The export takes 200 GB", ask=ASK)
+    with _client(chronicle_sandbox, "readonly") as client:
+        page = client.get("/ui/api/waiting").json()
+        assert len(page["rows"]) == 1 and page["actions"] == {"enabled": False, "token": None}
+
+
+def test_the_overview_and_the_atlas_say_how_much_waits(loaded_manifest) -> None:
+    asked = _record(loaded_manifest, "The export takes 200 GB", ask=ASK)
+    assert "1 decision waiting for you" in viewer.overview(loaded_manifest)
+    assert atlas.graph_payload(loaded_manifest)["waiting"] == 1
+    page = viewer.item_page(loaded_manifest, asked)
+    assert page and "Delete the old export?" in page and "waits for the operator" in page
+    _say(loaded_manifest, asked)
+    assert "waiting for you</a></div>" not in viewer.overview(loaded_manifest)
+    assert atlas.graph_payload(loaded_manifest)["waiting"] == 0
+    page = viewer.item_page(loaded_manifest, asked)
+    assert page and "Delete it" in page and "waits for the operator" not in page
+
+
+def test_an_agent_asks_over_mcp(chronicle_sandbox) -> None:
+    import asyncio
+
+    server = build_server(manifest_path=chronicle_sandbox.manifest_path, profile="chronicler")
+    asyncio.run(server.call_tool("record_event", {"text": "The export takes 200 GB", "project": "demo", "agent": "glm", "ask": ASK}))
+    from max_chronicle.runtime_context import load_manifest
+
+    rows = list(_rows(load_manifest(chronicle_sandbox.manifest_path)).values())
+    assert [(row["question"], row["agent"]) for row in rows] == [("Delete the old export?", "glm")]
