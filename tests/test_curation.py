@@ -536,7 +536,7 @@ def test_the_route_says_what_is_wrong_with_a_request(client, loaded_manifest) ->
     assert post(content=b"action=pin", headers={"content-type": "text/plain"}).status_code == 415
     assert post(content=b"[1]").status_code == 400
     assert post(content=b"{").status_code == 400
-    assert post(content=b"{" + b" " * 5000 + b"}").status_code == 413
+    assert post(content=b"{" + b" " * 70_000 + b"}").status_code == 413
     assert post(json={"action": "burn", "target": f"event:{original['id']}"}).status_code == 400
     assert post(json={"action": "pin", "target": "event:missing"}).status_code == 404
     refused = post(json={"action": "duplicate", "target": f"event:{other['id']}", "of": f"event:{original['id']}"})

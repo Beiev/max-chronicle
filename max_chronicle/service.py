@@ -510,7 +510,7 @@ _UNREDACTED_ENTRY_KEYS = frozenset(
         "task_id", "recorded_at", "occurred_at", "entity_id", "entity_type",
         "source_files", "slot", "kind", "supersedes", "because_of", "replaces", "memory_guard",
         "content_hash", "skip_generic_source_archives", "agent_source",
-        "curation",  # the Atlas's actions: names of actions and memories
+        "curation", "correction",  # the Atlas's actions: names of actions and memories
     }
 )
 

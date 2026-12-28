@@ -30,7 +30,7 @@ from pydantic import Field
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 
-from . import __version__, atlas, curation, embeddings, server_address, viewer
+from . import __version__, atlas, curation, edits, embeddings, server_address, viewer
 
 from .automation import load_automation_config
 from .config import (
@@ -135,7 +135,7 @@ STARTUP_MODE_ARG = Annotated[
 BRIEF_TIMEOUT_S = 2.0  # a session-start hook waits for this, so it must stay short
 VIEW_TIMEOUT_S = 30.0  # a page reads a few queries; recall may wait QUERY_WAIT_S for Ollama to start
 ACTION_TOKEN_HEADER = "x-chronicle-token"
-ACTION_MAX_BYTES = 4096
+ACTION_MAX_BYTES = 64 * 1024  # a correction carries the whole text of a record
 # /brief is for processes on this machine. A browser page must not read it: its
 # fetch always sends Origin, and DNS rebinding arrives with a foreign Host (O4).
 _LOOPBACK_HOST = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?")
@@ -728,9 +728,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         try:
             # In the write slot every agent shares, and not abandoned: a write runs to its end.
             result = await anyio.to_thread.run_sync(
-                lambda: curation.apply_action(
-                    manifest(), action=str(fields.get("action") or ""), target=fields.get("target"),
-                    of=fields.get("of"), request_id=fields.get("request_id"), defer_embedding=embedder is not None),
+                lambda: edits.take(manifest(), fields, defer_embedding=embedder is not None),
                 limiter=_get_limiter("write"))
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400, headers=headers)

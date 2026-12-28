@@ -1010,6 +1010,203 @@ def test_the_page_runs_on_an_empty_memory_and_the_overture_gives_way_to_the_read
 
 
 # ---------------------------------------------------------------------------
+# The way of a decision, and what the operator writes
+# ---------------------------------------------------------------------------
+
+def test_the_way_of_a_decision_is_put_into_words(run) -> None:
+    out = run("""
+        import { around, moments, onMap, past, tieWords } from "./way.mjs";
+        const step = (id, when, kind, ties = [], more = {}) => ({ id, when, kind, text: id, ties, ...more });
+        const steps = [
+          step("event:a", "2026-06-12T08:00:00Z", "finding"),
+          step("event:b", "2026-06-14T08:00:00Z", "decision", [{ relation: "because_of", to: "event:a" }], { replaced_by: "event:d" }),
+          step("event:c", "2026-09-03T08:00:00Z", "finding"),
+          step("event:d", "2026-09-05T08:00:00Z", "decision", [{ relation: "mentions", to: "event:a" }, { relation: "because_of", to: "event:c" }, { relation: "replaces", to: "event:b" }]),
+          step("event:e", "2026-09-05T11:30:00Z", "maintenance", [{ relation: "mentions", to: "event:a" }, { relation: "mentions", to: "event:c" }]),
+          step("event:f", "2026-09-09T08:00:00Z", "milestone", [{ relation: "replaces", to: "event:d", fact: "backup.daily" }]),
+        ];
+        const when = moments(steps), years = moments([steps[0], step("event:z", "2027-01-02T08:00:00Z", "note")]);
+        const places = new Map([["event:a", 5], ["event:b", 6], ["event:d", 8]]);
+        console.log(JSON.stringify({ when, years, words: steps.map((_, k) => tieWords(steps, k, when)), past: steps.map(past),
+          around: [around(4, 0), around(8, 7), around(9, 0), around(20, 10), around(20, 19)],
+          map: onMap({ steps }, (id) => places.get(id)) }));
+    """)
+
+    assert out["when"] == ["12 Jun", "14 Jun", "3 Sept", "5 Sept, 08:00", "5 Sept, 11:30", "9 Sept"]
+    assert out["years"] == ["12 Jun 2026", "2 Jan 2027"]
+    # What the author named is said, the replacement first; of what is only mentioned, the nearest.
+    assert out["words"] == ["", "led to", "", "replaced the decision of 14 Jun, led to",
+                            "mentions the finding of 3 Sept", "new value of backup.daily"]
+    assert out["past"] == [False, True, False, False, False, False]
+    # A short way is shown whole; of a long one the steps around the one open, always as many.
+    assert out["around"] == [[0, 4], [0, 8], [0, 7], [7, 14], [13, 20]]
+    # A step that is not on the map is passed over, with the strokes to it.
+    assert out["map"] == {"stops": [5, 6, 8], "strokes": [
+        {"from": 5, "to": 6, "faint": False}, {"from": 5, "to": 8, "faint": True}, {"from": 6, "to": 8, "faint": False}]}
+
+
+# A page open on the last of three records of one way, and what its server knows. Each test adds what it does there.
+_OPEN_ON_A_WAY = """
+    import { openPage, memory } from "./atlas_fake_page.mjs";
+    import { writePlace } from "./urlstate.mjs";
+    const data = memory([{ name: "alpha", events: 30 }], { days: 60, extra: (made) => { made.nodes.find((node) => node.id === "e:0-9").rp = 1; } });
+    const day = (id) => new Date(data.nodes.find((node) => node.id === `e:${id}`).t * 1000).toISOString();
+    const step = (id, text, ties = [], more = {}) => ({ id: `event:${id}`, when: day(id), kind: "decision", agent: "agent-a", text, ties, ...more });
+    const way = { steps: [step("0-5", "The disk is full"), step("0-9", "Keep 30", [{ relation: "because_of", to: "event:0-5" }], { replaced_by: "event:0-20" }),
+                          step("0-20", "Keep 7", [{ relation: "replaces", to: "event:0-9" }])] };
+    const items = { "event:0-20": { text: "Keep 7 copies", path: way, holds: { slot: "backup.daily", value: "7" } },
+                    "event:0-9": { text: "Keep 30 copies", path: way, replaced_by: "event:0-20" }, "event:0-5": { text: "The disk is full", path: way } };
+    const open = async (kept = {}) => {
+      const replies = {};
+      const answer = (url, options) => {
+        if (url === "/ui/api/atlas/action") return replies[JSON.parse(options.body).action] || { status: "done", marks: {} };
+        if (url.startsWith("/ui/api/item?id=")) return items[decodeURIComponent(url.slice(16))] || { text: "plain" };
+        if (url.startsWith("/ui/api/search")) return { hits: [{ id: "e:0-3", text: "found", match: "" }] };
+        return {};
+      };
+      const page = await openPage({ data, kept, answer, hash: "#" + writePlace({ node: "e:0-20" }) });
+      page.replies = replies;
+      page.finishLayout();
+      page.frame(16);
+      return page;
+    };
+    const sent = (page) => page.fetches.filter(([url]) => url === "/ui/api/atlas/action").map(([, options]) => { const { request_id, ...rest } = JSON.parse(options.body); return rest; });
+    const steps = (page) => page.under(page.el("panel-body")).filter((node) => node.id === "<li>").map((node) => [node.className, page.said(node)]);
+    const fields = (page) => page.under(page.el("panel-body")).filter((node) => node.id === "<input>" || node.id === "<textarea>");
+    const foot = (page) => page.said(page.el("panel-foot"));
+"""
+
+
+def test_the_way_stays_while_the_reader_walks_it(run) -> None:
+    out = run(_OPEN_ON_A_WAY + """
+        const page = await open();
+        page.location.hash = "#" + writePlace({ node: "e:0-5" });
+        page.window("popstate");
+        await page.settle();
+        const first = steps(page);
+        const go = page.under(page.el("panel-body")).filter((node) => node.id === "<button>" && node.className === "step");
+        go[2].fire("click");
+        await page.settle();
+        const last = steps(page), failed = page.frame(16);
+        page.inkLog.length = 0;
+        page.frame(16);
+        const drawn = page.inkLog.filter((call) => call[0] === "quadraticCurveTo").length;
+        const asked = page.fetches.filter(([url]) => url.startsWith("/ui/api/item")).length;
+        page.window("keydown", { key: "Escape" });  // the card of hints goes first
+        page.window("keydown", { key: "Escape" });
+        page.inkLog.length = 0;
+        page.frame(16);
+        console.log(JSON.stringify({ first, last, drawn, asked, failed: failed && String(failed), hash: page.location.hash,
+          after: page.inkLog.filter((call) => call[0] === "quadraticCurveTo").length, errors: page.errors.map(String) }));
+        process.exit(0);
+    """)
+
+    assert out["failed"] is None and out["errors"] == []
+    assert [name for name, _ in out["first"]] == ["here", "past", ""] and [name for name, _ in out["last"]] == ["", "past", "here"]
+    assert [words for _, words in out["first"]] == [words for _, words in out["last"]]  # the same way, from its other end
+    assert "led to" in out["last"][1][1] and "replaced the decision of" in out["last"][2][1]
+    assert out["drawn"] >= 2 and out["after"] == 0  # its strokes are in the sky, and go with it
+
+
+def test_a_correction_is_sent_whole_and_the_page_comes_back_on_it(run) -> None:
+    out = run(_OPEN_ON_A_WAY + """
+        const page = await open();
+        page.location.hash = "#" + writePlace({ node: "e:0-9" });
+        page.window("popstate");
+        await page.settle();
+        const replaced = foot(page);
+        page.location.hash = "#" + writePlace({ node: "e:0-20" });
+        page.window("popstate");
+        await page.settle();
+        const whole = foot(page);
+        page.press(page.el("panel-foot"), "Correct");
+        const [text, value, why] = fields(page);
+        const filled = [text.value, value.value, why.value];
+        text.value = "Keep seven copies";
+        page.replies.correct = { refused: 409, error: "later" };
+        page.press(page.el("panel-foot"), "Save");
+        await page.settle();
+        const untouched = sent(page).pop();
+        page.fetches.length = 0;
+        text.value = "Keep 9 copies"; value.value = "9"; why.value = "A week was short";
+        // The server refuses: what was typed stays, with what was wrong.
+        page.replies.correct = { refused: 409, error: "replaced already" };
+        page.press(page.el("panel-foot"), "Save");
+        await page.settle();
+        const refused = { said: page.said(page.el("panel-body")), typed: fields(page).map((field) => field.value), reloads: page.reloads };
+        page.replies.correct = { status: "done", record: "event:new-1" };
+        page.press(page.el("panel-foot"), "Save");
+        await page.settle();
+        const left = page.session.get("chronicle.atlas.toast");
+        // The page that comes back says what was done, and takes it back at a click.
+        const again = await open({ "chronicle.atlas.toast": left });
+        const toast = [again.el("toast").hidden, again.el("toast-text").textContent, again.el("toast-undo").hidden, again.session.size];
+        again.replies.withdraw = { status: "done", record: "event:0-20" };
+        again.el("toast-undo").fire("click");
+        await again.settle();
+        console.log(JSON.stringify({ replaced, whole, filled, untouched, refused, sent: sent(page), reloads: page.reloads, hash: page.location.hash, toast,
+          undone: sent(again), after: JSON.parse(again.session.get("chronicle.atlas.toast")), errors: [...page.errors, ...again.errors].map(String) }));
+        process.exit(0);
+    """)
+
+    assert out["errors"] == []
+    assert out["whole"] == "Correct No longer holds Link Pin" and out["replaced"] == "Link Pin"  # only what holds is corrected
+    assert out["filled"] == ["Keep 7 copies", "7", ""]
+    # A value nobody touched is not sent: the server keeps the one it holds.
+    assert out["untouched"] == {"action": "correct", "target": "event:0-20", "text": "Keep seven copies", "why": ""}
+    assert "replaced already" in out["refused"]["said"] and out["refused"]["reloads"] == 0
+    assert out["refused"]["typed"] == ["Keep 9 copies", "9", "A week was short"]
+    asked = {"action": "correct", "target": "event:0-20", "text": "Keep 9 copies", "why": "A week was short", "value": "9"}
+    assert out["sent"] == [asked, asked] and out["reloads"] == 1 and out["hash"] == "#n=e:new-1"
+    assert out["toast"] == [False, "Saved. Agents get the new record first.", False, 0]
+    assert out["undone"] == [{"action": "withdraw", "target": "event:new-1"}] and out["after"]["undo"] is None
+
+
+def test_a_mark_and_a_link_are_taken_back_from_the_same_place(run) -> None:
+    out = run(_OPEN_ON_A_WAY + """
+        const page = await open();
+        page.location.hash = "#" + writePlace({ node: "e:0-20" });
+        page.window("popstate");
+        await page.settle();
+        page.press(page.el("panel-foot"), "No longer holds");
+        fields(page)[0].value = "The office moved";
+        page.replies.stale = { status: "done", marks: { stale: {} } };
+        page.press(page.el("panel-foot"), "Mark it");
+        await page.settle();
+        const marked = [foot(page), page.el("toast-text").textContent];
+        page.el("toast-undo").fire("click");
+        await page.settle();
+        const back = [foot(page), page.el("toast-undo").hidden];
+        // A link: found by a word; the later record rests on the earlier, whichever is open.
+        page.press(page.el("panel-foot"), "Link");
+        const words = fields(page)[0];
+        words.value = "disk";
+        words.fire("input");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await page.settle();
+        const offered = page.said(page.el("panel-body"));
+        page.press(page.el("panel-body"), "This rests on it");
+        await page.settle();
+        page.el("toast-undo").fire("click");
+        await page.settle();
+        // Escape lets a form go and keeps the card; nothing is sent.
+        page.press(page.el("panel-foot"), "Link");
+        page.window("keydown", { key: "Escape" });
+        console.log(JSON.stringify({ marked, back, offered, sent: sent(page), left: foot(page), reloads: page.reloads, errors: page.errors.map(String) }));
+        process.exit(0);
+    """)
+
+    assert out["errors"] == [] and out["reloads"] == 0
+    assert out["marked"] == ["Correct Holds again Link Pin", "Marked: it no longer holds."]
+    assert out["back"] == ["Correct No longer holds Link Pin", True]
+    assert "This replaces it" in out["offered"]
+    link = {"target": "event:0-20", "of": "event:0-3", "relation": "because_of"}
+    assert out["sent"] == [{"action": "stale", "target": "event:0-20", "why": "The office moved"}, {"action": "fresh", "target": "event:0-20"},
+                           {"action": "link", **link}, {"action": "unlink", **link}]
+    assert out["left"] == "Correct No longer holds Link Pin"
+
+
+# ---------------------------------------------------------------------------
 # The layout
 # ---------------------------------------------------------------------------
 

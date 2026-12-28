@@ -113,8 +113,10 @@ anything is stored.
   record a pulsar, a memory with a copy a double star, and what was marked
   stale circles a black hole. A click on a line says why two memories are joined; a river of time
   frames any stretch of days and replays how the memory grew.
-  The operator can pin a memory to the brief, mark it stale or hide a copy of it
-  there; each action is an event by the operator, and undoing it is another.
+  A decision opens with the way it came to be, from its reason to its result. The
+  operator can correct it there, say that it no longer holds, link it to another
+  record or pin it to the brief; each action is an event by the operator, and
+  undoing it is another.
 
   | Close to a galaxy: tasks by name, two of them comets | Where stale memories go |
   | --- | --- |

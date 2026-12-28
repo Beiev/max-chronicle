@@ -456,17 +456,34 @@ shown as recorded, as on every page. Quarantined events (the event, or every one
 of its observations), deleted notes and copies hidden in the Atlas are not on the
 map, in its records or in its edges.
 
-#### Light actions
+#### What the operator does there
 
-The panel of an event or a note has three actions for the operator:
-- **Pin to brief:** the memory opens the brief of its project (or every brief,
-  when it has none), above the open tasks; five at most, latest first.
-- **Mark stale:** agents still find it, but `query_memory`, `get_memory` and
+An event that rests on others, replaces one or mentions one opens with the way
+it came to this: a step a line, oldest first, each with how it is tied to an
+earlier one ("led to", "replaced the decision of 14 Jun"). What no longer holds
+is struck through. A click goes to a step and the way stays, so a decision can be
+walked from its reason to its result; in the sky the same way is drawn in brass,
+and its days are marked on the river. Twenty-four records at most: a longer way
+says that it goes on.
+
+At the foot of the panel stand the actions:
+- **Correct** (events): what holds now, in a new record by `operator` of the same
+  kind, project and task, which replaces the one corrected (`replaces`). The
+  current fact it held goes over to the new record, with a new value or the old
+  one, and so does its checkpoint. Agents get the new record first; the old one
+  stays in the history and points to it. A note is a file of the agent that keeps
+  it and is corrected there.
+- **No longer holds:** agents still find it, but `query_memory`, `get_memory` and
   `recent_events` mark it `stale` and recall weighs its relevance by half; it
   leaves the brief, and so does a fact it set (`get_memory` of the fact says
-  `stale` too). An open task whose last checkpoint is stale stays in the brief,
-  marked so. The plain pages under `/ui` show the marks. *Mark current* takes
-  the mark off.
+  `stale` too). A reason can be given and is kept with the mark. An open task
+  whose last checkpoint is stale stays in the brief, marked so. The plain pages
+  under `/ui` show the marks. *Holds again* takes the mark off.
+- **Link:** to a record found by a word or clicked in the sky. The later one rests
+  on the earlier (`because_of`) or takes its place (`replaces`); a record that
+  holds a current fact is not replaced this way, it is corrected.
+- **Pin:** the memory opens the brief of its project (or every brief, when it has
+  none), above the open tasks; five at most, latest first.
 - **Hide copy:** on a memory of the same kind that says the same thing (0.995 or
   more by meaning, checked again from the stored vectors), next to it under
   *Close in meaning*. The memory open in the panel stays; the copy leaves recall,
@@ -475,17 +492,24 @@ The panel of an event or a note has three actions for the operator:
   note's file is not touched, Chronicle leaves it out wherever notes are read.
   The original's panel lists its hidden copies, each with *Restore*.
 
-Each action is an event by `operator` (category `curation`, source
-`chronicle_atlas`) on the memory's project, so the history says who did what and
-when; what holds now is the latest action on each memory, in the order they
-were written. Only the Atlas's events by `operator` count: an agent can record
-the category, not the action. A copy is checked again inside the write, so two
-copies hidden at once as each other's cannot both go. Those events are not on
-the map themselves; their marks show on the memories (a gold halo for a pin; a
-stale one is greyer and circles the hole).
+*Undo* stands beside what was just done. Nothing is erased by it: a correction
+taken back is hidden as a quarantined record (its guard says
+`operator_withdrawn`), the record it replaced holds again and has its fact back.
+It is refused once the fact has a newer value, or the correction has itself been
+replaced. The panel of a correction keeps the way back for later.
+
+A correction is an ordinary event by `operator`. Every other action is an event
+of category `curation` (source `chronicle_atlas`) on the memory's project, so the
+history says who did what and when; what holds now is the latest action on each
+memory, in the order they were written. Only the Atlas's events by `operator`
+count: an agent can record the category, not the action. A copy is checked again
+inside the write, so two copies hidden at once as each other's cannot both go.
+Those events are not on the map themselves; their marks show on the memories (a
+gold halo for a pin; a stale one is greyer and circles the hole, a replaced one is
+greyer in its place).
 
 The page posts to `/ui/api/atlas/action` with the token it got with the map;
-the server also wants its own `Origin` and a JSON body, takes the write slot
+the server also wants its own `Origin` and a JSON body of 64 KB at most, takes the write slot
 every agent shares, and refuses actions on a `readonly` server. A manifest that
 lists `operator` as an alias of an agent is refused too: remove the alias, or the
 operator's actions would be that agent's.
