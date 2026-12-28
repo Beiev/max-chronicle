@@ -26,21 +26,14 @@ Named = Annotated[str, Field(min_length=1, max_length=400)]
 
 
 class Agreed(BaseModel):
-    """What the memory does when the operator agrees: one of replace, close and rest."""
+    """What the memory does by itself when the operator agrees: one of replace, close, rest."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    replace: list[Named] = Field(
-        default_factory=list, max_length=links.MAX_LINKS,
-        description="Ids of events that no longer hold.")
-    by: str | None = Field(
-        default=None, min_length=1, max_length=200,
-        description="Id of the event that holds instead; left out, this record does: then its text says in full what holds.")
-    close: list[Named] = Field(
-        default_factory=list, max_length=200,
-        description="Finished tasks to close: a task_id of this project, or project/task_id.")
-    rest: str | None = Field(
-        default=None, min_length=1, max_length=200,
-        description="A project on hold: its tasks at work fall asleep until somebody works on them again.")
+    replace: list[Named] = Field(default=[], max_length=links.MAX_LINKS, description="Event ids that no longer hold.")
+    by: str = Field(default="", max_length=200,
+                    description="The event that holds instead; empty: this record, whose text then says in full what holds.")
+    close: list[Named] = Field(default=[], max_length=200, description="Finished tasks: task_id or project/task_id.")
+    rest: str = Field(default="", max_length=200, description="A project on hold: its tasks sleep until worked on again.")
 
     @model_validator(mode="after")
     def _one(self) -> "Agreed":
@@ -52,20 +45,15 @@ class Agreed(BaseModel):
 
 
 class Ask(BaseModel):
-    """A question for the operator, answered with one press on the page of what waits."""
+    """Answered with one press on the operator's page."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    question: str = Field(min_length=1, max_length=200, description="One short question, in the operator's language.")
-    suggest: str = Field(min_length=1, max_length=40, description="The answer you suggest, as a button says it: up to four words.")
-    other: str | None = Field(default=None, min_length=1, max_length=40,
-                              description="The other answer; left out, it is to leave things as they are.")
-    was: str | None = Field(default=None, min_length=1, max_length=300,
-                            description="With replace: in one sentence, what the old records say.")
-    now: str | None = Field(default=None, min_length=1, max_length=300,
-                            description="With replace: in one sentence, what holds instead.")
-    if_agreed: Agreed | None = Field(
-        default=None,
-        description="What the memory then does by itself. Left out, the answer is recorded for the agent that carries it out.")
+    question: str = Field(min_length=1, max_length=200, description="Short, in the operator's language.")
+    suggest: str = Field(min_length=1, max_length=40, description="Your answer as a button: up to four words.")
+    other: str = Field(default="", max_length=40, description="The other answer; empty: leave as is.")
+    was: str = Field(default="", max_length=300, description="With replace: what the old records say, one sentence.")
+    now: str = Field(default="", max_length=300, description="With replace: what holds, one sentence.")
+    if_agreed: Agreed | None = Field(default=None, description="Empty: the answer is recorded for the agent that carries it out.")
 
 
 def validate(value: Any) -> dict[str, Any]:

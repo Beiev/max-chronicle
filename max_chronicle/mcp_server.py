@@ -190,7 +190,7 @@ REPLACES_ARG = Annotated[
 ]
 ASK_ARG = Annotated[
     Ask | None,
-    Field(description="A question only the operator can settle: two records disagree and nothing decides between them, or the work waits for a word of the operator. Say in `why` what the answer rests on. It waits on the operator's page; the answer comes back as a decision on this task."),
+    Field(description="What only the operator can settle: records disagree and nothing decides between them, or the work waits for the operator's word. `why` says what the answer rests on. The answer comes back as a decision on this task."),
 ]
 TRACE_ARG = Annotated[
     Literal["why", "effect"] | None,
@@ -1194,7 +1194,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
                 "fact": fact.model_dump() if fact else None,
                 "because_of": because_of,
                 "replaces": replaces,
-                "ask": ask.model_dump(exclude_none=True) if ask else None,
+                "ask": ask.model_dump(exclude_defaults=True) if ask else None,
                 "domain": domain,
                 "category": category,
                 "project": project,
