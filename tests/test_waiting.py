@@ -159,7 +159,7 @@ def _odds(manifest) -> tuple[str, str, str]:
     old = _record(manifest, "Two people check the quality", category="decision")
     new = _record(manifest, "The manager checks the quality", category="decision")
     asked = _record(manifest, "Two decisions on who checks the quality", why="The call of 18 December came later", ask={
-        "question": "Who checks the quality?", "suggest": "The manager", "was": "Two people", "now": "The manager alone",
+        "question": "Who checks the quality?", "suggest": "The manager", "other": "Two people, as before", "was": "Two people", "now": "The manager alone",
         "if_agreed": {"replace": [old[6:14]], "by": new}})
     return old, new, asked
 
@@ -183,7 +183,8 @@ def test_the_older_record_can_be_the_one_that_holds(loaded_manifest) -> None:
     _say(loaded_manifest, asked, "old")
     items = {item["id"]: item for item in get_items(loaded_manifest, [old, new])["items"]}
     assert "stale" in items[new] and "stale" not in items[old] and "replaced_by" not in items[old]
-    assert get_items(loaded_manifest, [asked])["items"][0]["answer"]["said"] == "the older record holds"
+    assert get_items(loaded_manifest, [asked])["items"][0]["answer"]["said"] == "Two people, as before"
+    assert _page(loaded_manifest)["answered"][0]["label"] == "Two people, as before"
 
 
 def test_both_records_can_hold(loaded_manifest) -> None:

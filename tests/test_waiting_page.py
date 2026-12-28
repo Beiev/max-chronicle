@@ -20,7 +20,7 @@ ASKED = {"key": "event:a", "section": "answer", "rule": "ask", "settles": False,
          "when": "2026-12-28T10:00:00Z", "sources": [{"id": "event:a", "when": "2026-12-28T10:00:00Z", "asks": True}],
          "task": {"project": "demo", "task_id": "disk"}}
 ODDS = {"key": "event:b", "section": "differ", "rule": "ask", "settles": True, "seen": "s2", "project": "demo", "state": None,
-        "question": "Who checks?", "suggest": "The manager", "other": None, "why": None, "agent": "codex", "when": "2026-12-28T10:00:00Z",
+        "question": "Who checks?", "suggest": "The manager", "other": "The two of them", "why": None, "agent": "codex", "when": "2026-12-28T10:00:00Z",
         "was": {"when": "2026-12-12T10:00:00Z", "text": "Two people"}, "now": {"when": None, "text": "The manager alone"},
         "sources": [{"id": "event:o", "when": "2026-12-12T10:00:00Z"}]}
 SILENT = {"key": "silent:old", "section": "close", "rule": "silent", "settles": True, "seen": "s3", "project": "old",
@@ -80,7 +80,7 @@ def test_every_row_shows_its_question_and_the_suggested_answer_first(page) -> No
     assert seen["questions"] == ["Delete the export?", "Who checks?", "old: 3 tasks, silent since 2 October"]
     assert seen["main"] == ["Agree to the memory edits: 2", "Delete it", "The manager", "Close all"]
     assert seen["pair"] == ["Before · 12 DecemberTwo peopleNowThe manager alone"]
-    assert seen["buttons"][1:] == ["Delete it", "Keep it", "Later", "The manager", "The old one", "Both hold", "Later",
+    assert seen["buttons"][1:] == ["Delete it", "Keep it", "Later", "The manager", "The two of them", "Both hold", "Later",
                                    "Close all", "Leave", "Later"]
     assert "3 decisions" in seen["text"] and "5 tasks at work, 9 asleep." in seen["text"]
     assert "and 1 more" in seen["text"] and "asked by glm, 28 December" in seen["text"]
@@ -112,6 +112,16 @@ def test_agreeing_to_all_leaves_out_what_an_agent_has_to_carry_out(page) -> None
     assert seen["said"] == [["event:b", "yes"], ["silent:old", "yes"]]
     assert seen["done"] == ["Who checks? The manager. Agents get the new record from now on.Undo", "old: 3 tasks closed.Undo"]
     assert seen["questions"] == ["Delete the export?"]
+
+
+def test_the_other_answer_of_two_records_is_that_the_older_one_holds(page) -> None:
+    seen = page("""
+        await page.press("The two of them");
+        const named = page.texts("done");
+        await page.press("Undo", "Who checks?");
+        await page.press("Both hold");
+        console.log(JSON.stringify({ named, both: page.texts("done"), said: page.sent.map((one) => one.body.said ?? null) }))""")
+    assert seen == {"named": ["Who checks? The two of them.Undo"], "both": ["Who checks? Both hold.Undo"], "said": ["old", None, "no"]}
 
 
 def test_a_refused_answer_says_why_in_its_row(page) -> None:

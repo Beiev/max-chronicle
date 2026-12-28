@@ -131,7 +131,7 @@ export class Words {
   answers(row) {
     const suggest = row.rule === "ask" ? row.suggest ?? "" : row.rule === "silent" ? this.say.closeAll : this.fill(this.say.close, { n: row.tasks?.count ?? 0 });
     /** @type {[Said, string][]} */
-    const other = row.section === "differ" ? [["old", this.say.old], ["no", row.other || this.say.both]] : [["no", row.other || this.say.leave]];
+    const other = row.section === "differ" ? [["old", row.other || this.say.old], ["no", this.say.both]] : [["no", row.other || this.say.leave]];
     return [["yes", suggest], ...other, ["later", this.say.later]];
   }
 
@@ -150,7 +150,7 @@ export class Words {
       const day = this.date(new Date(now + LATER_DAYS * 86400e3).toISOString());
       return `${question} ${this.fill(this.say.off, { day })}`;
     }
-    if (said === "old") return `${question} ${this.say.olderHolds}`;
+    if (said === "old") return `${question} ${row.other ? `${row.other}.` : this.say.olderHolds}`;
     if (said === "no") return row.rule === "ask" ? asked : `${asked} ${label}.`;
     if (!row.settles) return `${asked} ${this.say.forAgent}`;
     if (row.section === "differ") return `${asked} ${this.say.replaced}`;
@@ -160,7 +160,8 @@ export class Words {
 
   /** An answer given earlier, on one line. @param {Answered} one */
   earlier(one) {
-    const label = one.said === "old" ? this.say.olderHolds : one.said === "later" ? `${this.say.later}.` : `${one.label || this.say.leave}.`;
+    const plain = one.said === "old" ? this.say.olderHolds : one.said === "later" ? `${this.say.later}.` : `${this.say.leave}.`;
+    const label = one.label ? `${one.label}.` : plain;
     const did = one.state ? this.count(one.state === "dormant" ? this.say.rested : this.say.closed, one.tasks) : label;
     const told = one.question ? `${this.ended(one.question)} ${did}` : one.key.startsWith("silent:") ? this.of(one.key.slice(7), did) : did;
     return `${this.date(one.when)} · ${told}`;

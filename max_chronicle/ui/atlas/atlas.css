@@ -91,9 +91,12 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 
 /* how to move around */
 .hint { position: fixed; left: 50%; bottom: 216px; transform: translateX(-50%); z-index: 7; display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; border-radius: 9px; font-size: 12px; color: var(--ink-soft); max-width: calc(100vw - 32px); animation: rise 0.5s var(--ease) both; }
-/* beside an open panel, not over it */
+/* beside an open panel, not over it, and on a wide screen clear of the list of projects too */
 @media (min-width: 761px) {
   body:has(.panel.open) .hint { left: calc((100vw - 436px) / 2); max-width: calc(100vw - 468px); }
+}
+@media (min-width: 1200px) {
+  body:has(.panel.open) .hint { left: calc((100vw - 200px) / 2); max-width: calc(100vw - 704px); }
 }
 .hint-text { display: flex; flex-wrap: wrap; gap: 6px 16px; max-width: 720px; }
 .hint .how { white-space: nowrap; }

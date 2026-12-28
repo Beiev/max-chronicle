@@ -190,7 +190,7 @@ REPLACES_ARG = Annotated[
 ]
 ASK_ARG = Annotated[
     Ask | None,
-    Field(description="What only the operator can settle: records disagree and nothing decides between them, or the work waits for the operator's word. `why` says what the answer rests on. The answer comes back as a decision on this task."),
+    Field(description="What only the operator can settle: records disagree and nothing decides between them, or the work waits for the operator's word. What you can check yourself is no question. `why` says what the answer rests on. The answer comes back as a decision on this task."),
 ]
 TRACE_ARG = Annotated[
     Literal["why", "effect"] | None,

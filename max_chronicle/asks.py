@@ -50,7 +50,7 @@ class Ask(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     question: str = Field(min_length=1, max_length=200, description="Short, in the operator's language.")
     suggest: str = Field(min_length=1, max_length=40, description="Your answer as a button: up to four words.")
-    other: str = Field(default="", max_length=40, description="The other answer; empty: leave as is.")
+    other: str = Field(default="", max_length=40, description="The other answer; empty: leave as is, or with replace: the old records hold.")
     was: str = Field(default="", max_length=300, description="With replace: what the old records say, one sentence.")
     now: str = Field(default="", max_length=300, description="With replace: what holds, one sentence.")
     if_agreed: Agreed | None = Field(default=None, description="Empty: the answer is recorded for the agent that carries it out.")

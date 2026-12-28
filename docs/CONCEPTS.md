@@ -165,7 +165,8 @@ operator, asks in what it records:
 ```
 
 - `question`, `suggest` and `other` are what the operator reads and presses, in the
-  operator's language; `why` is what the answer rests on.
+  operator's language; `why` is what the answer rests on. Of two records at odds
+  `other` is that the older one holds; the page adds "both hold" by itself.
 - `if_agreed` is what the memory then does by itself: `replace` puts records out of
   date (`by` names the one that holds; left out, it is this record, whose text then
   says in full what holds), `close` closes finished tasks, `rest` puts the tasks of

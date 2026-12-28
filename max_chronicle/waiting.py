@@ -189,6 +189,12 @@ def _plain(text: str | None, limit: int = LINE_CHARS) -> str | None:
     return (flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…") or None
 
 
+def _label(words: dict[str, Any], said: str) -> str | None:
+    """The answer in its author's words. Of two records at odds the other answer is that the older one holds."""
+    other = "old" if (words.get("if_agreed") or {}).get("replace") else "no"
+    return words.get("suggest") if said == "yes" else words.get("other") if said == other else None
+
+
 def _record(connection: sqlite3.Connection, target: str) -> sqlite3.Row | None:
     return connection.execute("SELECT recorded_at_utc, text FROM events WHERE id = ?", (target.partition(":")[2],)).fetchone()
 
@@ -234,7 +240,7 @@ def _answered(connection: sqlite3.Connection, marks: Marks, now: datetime) -> li
         asked = connection.execute("SELECT json_extract(payload_json, '$.ask') FROM events WHERE id = ?",
                                    (answer.key.partition(":")[2],)).fetchone() if answer.key.startswith("event:") else None
         words = json.loads(asked[0]) if asked and asked[0] else {}
-        label = words.get({"yes": "suggest", "no": "other"}.get(answer.said, "")) if words else None
+        label = _label(words, answer.said) if words else None
         view.append({"event": f"event:{answer.mark.event_id}", "key": answer.key, "said": answer.said, "when": answer.mark.since,
                      "question": _plain(words.get("question")), "label": _plain(label), "tasks": len(answer.tasks),
                      "state": answer.state})
@@ -283,7 +289,7 @@ def _made(connection: sqlite3.Connection, request_id: str | None, key: str, said
 def _text(row: Row, said: str) -> str:
     """The answer in the words of the history. One that an agent carries out begins with it: a brief cuts long lines."""
     if row.ask is not None and not row.settles and said != "later":
-        answer = row.words["suggest"] if said == "yes" else row.words.get("other") or "No, leave it as it is"
+        answer = _label(row.words, said) or "No, leave it as it is"
         return f"The operator's answer: {answer}. The question: “{row.words['question']}” ({row.key})."
     asked = f"“{row.words['question']}” ({row.key})" if row.ask is not None else {
         "silent": f"the {len(row.tasks)} silent tasks of {row.project}", "silent_few": f"{len(row.tasks)} tasks of silent projects",
@@ -402,6 +408,5 @@ def standing(event: dict[str, Any], marks: Marks) -> dict[str, Any]:
     said = [one for one in marks.answers if one.key == event["id"] and one.said != "later"]
     if not said:
         return {"answer": "waits for the operator"}
-    label = {"yes": event["ask"].get("suggest"), "no": event["ask"].get("other") or "no, leave it as it is",
-             "old": "the older record holds"}[said[-1].said]
+    label = _label(event["ask"], said[-1].said) or {"no": "no, leave it as it is", "old": "the older record holds"}.get(said[-1].said)
     return {"answer": {"said": label, "since": said[-1].mark.since, "event": f"event:{said[-1].mark.event_id}"}}
