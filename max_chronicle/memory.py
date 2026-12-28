@@ -339,6 +339,19 @@ def _active_facts(connection, entry: dict[str, Any], slot: str, identities: Regi
     ).fetchall()
 
 
+def _not_current(connection, expected: str, current) -> str:
+    """Why *expected* cannot be superseded here: it lives in another scope, or something took its place."""
+    named = connection.execute("SELECT * FROM facts WHERE id = ?", (expected,)).fetchone()
+    if named is not None and named["status"] == "active" and named["expired_at_utc"] is None:
+        own = {"domain": named["domain"], "project": named["project"], "task_id": named["task_id"]}
+        scope = ", ".join(f"{name} {value or 'none'}" for name, value in own.items())
+        return (f"supersedes names a current fact of another scope: {named['slot_key']} belongs to {scope}. "
+                "Write with the same slot, domain, project and task_id")
+    if current is not None:
+        return f"supersedes is not the current fact: that is {current['id']} now, read it before replacing it"
+    return "supersedes is not the current fact; reload task context before replacing it"
+
+
 def _record_fact(connection, entry, episode_id, event_id, evidence, now, identities: Registry) -> str:
     fact = entry["fact"]
     group = _json([entry.get("project"), entry.get("task_id")])
@@ -349,12 +362,12 @@ def _record_fact(connection, entry, episode_id, event_id, evidence, now, identit
         current is not None
         and current["value_key"] == fact["value"]
         and current["kind"] == fact["kind"]
+        # The record that set it goes out of date with this write: the value moves to this one.
+        and f"event:{current['event_id']}" not in (entry.get("replaces") or [])
     )
     expected = fact.get("supersedes")
     if expected and (current is None or current["id"] != expected):
-        raise ValueError(
-            "supersedes is not the current fact; reload task context before replacing it"
-        )
+        raise ValueError(_not_current(connection, expected, current))
     if current is not None and not unchanged and expected != current["id"]:
         raise ValueError(
             f"Changing this slot requires supersedes=current fact {current['id']}"

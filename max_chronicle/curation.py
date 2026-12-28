@@ -102,6 +102,8 @@ class Marks:
     stale: dict[str, Mark] = field(default_factory=dict)
     copies: dict[str, Mark] = field(default_factory=dict)
     replaced: dict[str, links.Replacement] = field(default_factory=dict)
+    # The links the operator drew, by (from, relation, to): the later record first.
+    drawn: dict[tuple[str, str, str], Mark] = field(default_factory=dict)
 
     def outdated(self, target: str) -> bool:
         """Whether *target* no longer holds: the operator said so, or a newer record replaces it."""
@@ -152,10 +154,21 @@ def marks(connection: sqlite3.Connection, *, without: str | None = None) -> Mark
             action = json.loads(row["curation"] or "null")
         except ValueError:
             continue
-        if not isinstance(action, dict) or action.get("action") not in ACTIONS:
+        if not isinstance(action, dict):
             continue
         target, of = action.get("target"), action.get("of")
         if not isinstance(target, str) or not _TARGET.fullmatch(target):
+            continue
+        if action.get("action") in ("link", "unlink"):
+            relation = action.get("relation")
+            if relation not in links.RELATIONS or not isinstance(of, str) or not _TARGET.fullmatch(of):
+                continue
+            if action["action"] == "link":
+                current.drawn[target, relation, of] = Mark(row["recorded_at_utc"], row["actor"], row["id"], of, seq=row["seq"])
+            else:
+                current.drawn.pop((target, relation, of), None)
+            continue
+        if action.get("action") not in ACTIONS:
             continue
         mark, on = ACTIONS[action["action"]]
         table = current.table(mark)
@@ -165,7 +178,7 @@ def marks(connection: sqlite3.Connection, *, without: str | None = None) -> Mark
             table[target] = Mark(row["recorded_at_utc"], row["actor"], row["id"], seq=row["seq"])
         elif isinstance(of, str) and _TARGET.fullmatch(of):
             table[target] = Mark(row["recorded_at_utc"], row["actor"], row["id"], of, seq=row["seq"])
-    current.replaced = links.replacements(connection, stale=current.stale)
+    current.replaced = links.replacements(connection, stale=current.stale, drawn=current.drawn)
     return current
 
 
@@ -245,12 +258,23 @@ def _restore_event(connection: sqlite3.Connection, event_id: str) -> None:
     set_event_memory_guard(connection, event_id, previous)
 
 
+def operator_config(manifest: dict[str, Any]) -> ChronicleConfig:
+    """The configuration, once it is sure that what the operator does is written as the operator's."""
+    config = config_from_manifest(manifest)
+    if config.identities.agent(OPERATOR) != OPERATOR:
+        raise PermissionError(
+            f"the manifest makes {OPERATOR!r} a spelling of {config.identities.agent(OPERATOR)!r}: "
+            f"remove it from that agent's aliases so the operator's actions are the operator's")
+    return config
+
+
 def apply_action(
     manifest: dict[str, Any],
     *,
     action: str,
     target: str,
     of: str | None = None,
+    why: str | None = None,
     request_id: str | None = None,
     defer_embedding: bool = False,
 ) -> dict[str, Any]:
@@ -274,11 +298,7 @@ def apply_action(
             raise ValueError("a copy repeats another memory of its own kind")
     else:
         of = None
-    config = config_from_manifest(manifest)
-    if config.identities.agent(OPERATOR) != OPERATOR:
-        raise PermissionError(
-            f"the manifest makes {OPERATOR!r} a spelling of {config.identities.agent(OPERATOR)!r}: "
-            f"remove it from that agent's aliases so the operator's actions are the operator's")
+    config = operator_config(manifest)
     with open_connection(config) as connection:
         current = marks(connection)
         subject = _memory(connection, config, target, current)
@@ -327,6 +347,7 @@ def apply_action(
             "domain": subject.domain,
             "project": subject.project,
             "text": _TEXTS[action].format(target=target, of=of),
+            "why": why,
             "request_id": request_id,
             "curation": {"action": action, "target": target, "of": of},
         },

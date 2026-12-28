@@ -14,6 +14,7 @@
 import { DAY, EDGE, KIND_LABEL, SIMILAR_TINT, STARLIGHT, percent } from "./model.js";
 import { el, markdown, relations, kindChip, statRow } from "./panel.js";
 import { cut } from "./ink.js";
+import { around, moments, past, tieWords } from "./way.js";
 
 const TITLE_CHARS = 96;
 const number = new Intl.NumberFormat("en");
@@ -37,14 +38,19 @@ const SIMILAR_WAIT = {
  *   fetchItem: (id: string) => Promise<any>, fetchLink: (a: string, b: string) => Promise<any>,
  *   actions: {enabled: boolean}, similar: () => {ready: boolean, note: string},
  *   acting: () => boolean, outcome: () => {text: string, error: boolean} | null,
- *   dateAt: (day: number) => Date,
- * }} Host what the cards ask of the page; outcome is what the last action did, when it was taken from what the panel shows
+ *   dateAt: (day: number) => Date, find: (id: string) => number | undefined,
+ *   way: (i: number, found: import("./way.js").Way | null) => import("./way.js").Way | null,
+ *   edit: (form: "correct" | "end" | "link", i: number, item: any) => void,
+ * }} Host what the cards ask of the page; outcome is what the last action did, when it was taken from what the panel
+ *   shows; way hands the page the way of the memory shown and takes back the one to tell; edit opens a form
  */
 
 export class Cards {
-  /** @param {HTMLElement} body @param {import("./model.js").Graph} graph @param {Host} host */
-  constructor(body, graph, host) {
+  /** @param {HTMLElement} body @param {HTMLElement} foot @param {import("./model.js").Graph} graph @param {Host} host */
+  constructor(body, foot, graph, host) {
     this.body = body;
+    /** Where the actions stand, always at the bottom of the panel. */
+    this.foot = foot;
     this.graph = graph;
     this.host = host;
     // A record that arrives after the panel was drawn again is for a panel that is gone.
@@ -85,6 +91,7 @@ export class Cards {
     const drawn = ++this.drawn, graph = this.graph, host = this.host, body = this.body;
     const node = graph.nodes[i], color = graph.colorOf(node.p);
     body.replaceChildren();
+    this.foot.replaceChildren();
     const head = el("div");
     head.append(kindChip(KIND_LABEL[node.k] + (node.c ? ` · ${node.c}` : ""), color));
     head.append(el("h2", "", cut(graph.title(i), TITLE_CHARS)));
@@ -106,21 +113,31 @@ export class Cards {
     const id = graph.memoryId(i);
     const go = (/** @type {number} */ target) => host.go(target);
     if (id) {
-      body.append(this.#curate(i, id));
-      const text = el("div", "text", "…");
-      text.style.marginTop = "14px";
-      body.append(text);
+      body.append(this.#marks(i));
+      this.#acts(i, id, null);
+      const way = el("section"), text = el("div", "text said", "…");
+      body.append(way, text);
       const plain = el("a", "open-plain", node.k === "event" ? "Open the plain record ↗" : "Open the plain note ↗");
       host.fetchItem(id).then((item) => {
         if (drawn !== this.drawn) return;
         if (!item) { text.textContent = node.l; return; }
         if (item.copies && item.copies.length) body.insertBefore(this.#copies(item.copies, id), plain);
         this.#markTitles(item);
+        this.#acts(i, id, item);
+        this.#standing(item, id);
+        const told = host.way(i, item.path || null);
+        if (told) this.#way(way, told, id);
+        // What it says, why, what it holds and where it left its task, in that order.
+        const after = [];
         if (node.k === "note") text.replaceWith(markdown(item.text || "", (name) => this.#resolveNote(name), item.title || node.l));
         else text.textContent = item.text || node.l;
-        if (item.why) body.insertBefore(el("div", "why", item.why), body.children[3] || null);
-        if (item.checkpoint) body.insertBefore(this.#checkpoint(item.checkpoint), body.children[4] || null);
+        if (item.why) after.push(el("div", "why", item.why));
+        if (item.holds) after.push(this.#holds(item.holds));
+        if (item.checkpoint) after.push(this.#checkpoint(item.checkpoint));
+        for (const part of after) body.insertBefore(part, rest);
       }).catch(() => { if (drawn === this.drawn) text.textContent = node.l; });
+      const rest = el("div");
+      body.append(rest);
       const near = graph.neighbours(i);
       if (node.k === "note") {
         body.append(relations("Links to", near.filter((l) => l.k === EDGE.link && l.out).map((l) => this.#joined(l)), go));
@@ -208,33 +225,98 @@ export class Cards {
     return section;
   }
 
-  /** What the operator marked on a memory, and the buttons to change it. @param {number} i @param {string} id */
-  #curate(i, id) {
-    const graph = this.graph, host = this.host;
-    const bar = el("section", "curate");
-    const marks = el("div", "marks");
+  /** What the operator marked on a memory, and what the last action did. @param {number} i */
+  #marks(i) {
+    const graph = this.graph, bar = el("section", "curate"), marks = el("div", "marks");
     if (graph.pinned[i]) marks.append(el("span", "badge pin", "Pinned to the brief"));
-    if (graph.stale[i]) marks.append(el("span", "badge stale", "Marked stale"));
-    if (marks.childElementCount) bar.append(marks);
-    if (host.actions.enabled) {
-      const buttons = el("div", "actions");
-      const button = (/** @type {string} */ label, /** @type {string} */ title, /** @type {string} */ action) => {
-        const b = /** @type {HTMLButtonElement} */ (el("button", "act", label));
-        b.type = "button";
-        b.title = title;
-        b.disabled = host.acting();
-        b.addEventListener("click", () => host.act(action, id));
-        buttons.append(b);
-      };
-      if (graph.pinned[i]) button("Unpin", "Take it out of the brief", "unpin");
-      else button("Pin to brief", "Open every brief of its project with it", "pin");
-      if (graph.stale[i]) button("Mark current", "Rank it as any other memory again", "fresh");
-      else button("Mark stale", "Agents still find it, marked stale and ranked lower; it leaves the brief", "stale");
-      bar.append(buttons);
-    }
-    const outcome = host.outcome();
+    if (graph.stale[i]) marks.append(el("span", "badge stale", "No longer holds"));
+    bar.append(marks);
+    const outcome = this.host.outcome();
     if (outcome) bar.append(el("p", `act-status${outcome.error ? " error" : ""}`, outcome.text));
     return bar;
+  }
+
+  /** What holds instead of a replaced record, and the way back from a correction. @param {any} item @param {string} id */
+  #standing(item, id) {
+    const marks = this.body.querySelector(".marks");
+    if (!marks) return;
+    if (item.replaced_by) {
+      const to = this.host.find(item.replaced_by);
+      const now = el(to === undefined ? "span" : "button", "badge goto", to === undefined ? "Replaced by a newer record" : "Replaced: open what holds now");
+      if (to !== undefined) { now.setAttribute("type", "button"); now.addEventListener("click", () => this.host.go(to)); }
+      marks.append(now);
+    } else if (item.correction && this.host.actions.enabled) {
+      const back = el("button", "badge goto", "Your correction: take it back");
+      back.setAttribute("type", "button");
+      back.title = "The record it replaced holds again, with its fact";
+      back.addEventListener("click", () => this.host.act("withdraw", id));
+      marks.append(back);
+    }
+  }
+
+  /**
+   * The actions on a memory, at the foot of the panel. What a form needs of the full record waits for it.
+   * @param {number} i @param {string} id @param {any} item null until the record has come
+   */
+  #acts(i, id, item) {
+    const graph = this.graph, host = this.host;
+    if (!host.actions.enabled) return;
+    /** @type {HTMLElement[]} */ const buttons = [];
+    const button = (/** @type {string} */ label, /** @type {string} */ title, /** @type {() => void} */ run, look = "act", ready = true) => {
+      const b = /** @type {HTMLButtonElement} */ (el("button", look, label));
+      b.type = "button";
+      b.title = title;
+      b.disabled = host.acting() || !ready;
+      b.addEventListener("click", run);
+      buttons.push(b);
+    };
+    const event = graph.nodes[i].k === "event", replaced = Boolean(item ? item.replaced_by : graph.replaced[i]);
+    if (event && !replaced) button("Correct", "Write what holds now; this record stays in the history", () => host.edit("correct", i, item), "act first", Boolean(item));
+    if (graph.stale[i]) button("Holds again", "Rank it as any other memory again", () => host.act("fresh", id));
+    else if (!replaced) button("No longer holds", "Agents still find it, marked and ranked lower; it leaves the brief", () => host.edit("end", i, item));
+    if (event) button("Link", "Say what it rests on, or what it replaces", () => host.edit("link", i, item));
+    if (graph.pinned[i]) button("Unpin", "Take it out of the brief", () => host.act("unpin", id));
+    else button("Pin", "Open every brief of its project with it", () => host.act("pin", id));
+    this.foot.replaceChildren(...buttons);
+  }
+
+  /** The way a decision came: a step a line, oldest first, the one shown marked. @param {HTMLElement} section @param {import("./way.js").Way} way @param {string} id */
+  #way(section, way, id) {
+    const when = moments(way.steps), list = el("ol", "way");
+    const [first, last] = around(way.steps.length, way.steps.findIndex((step) => step.id === id));
+    const rows = way.steps.map((step, k) => {
+      const to = this.host.find(step.id), here = step.id === id;
+      const li = el("li", [here ? "here" : "", past(step) ? "past" : ""].filter(Boolean).join(" "));
+      const row = el(to === undefined ? "div" : "button", "step");
+      if (to !== undefined) { row.setAttribute("type", "button"); row.addEventListener("click", () => { if (!here) this.host.go(to); }); }
+      if (here) row.setAttribute("aria-current", "step");
+      const how = tieWords(way.steps, k, when), line = el("span", "tie");
+      if (how) line.append(el("em", "", how), " · ");
+      line.append([when[k], step.agent].filter(Boolean).join(", "));
+      row.append(line, el("span", "what", cut(step.text, 110)));
+      li.append(row);
+      return li;
+    });
+    const fold = (/** @type {HTMLElement[]} */ hidden, /** @type {string} */ which) => {
+      if (!hidden.length) return [];
+      const li = el("li", "fold"), more = el("button", "more", `${hidden.length} ${which}`);
+      more.setAttribute("type", "button");
+      more.addEventListener("click", () => li.replaceWith(...hidden));
+      li.append(more);
+      return [li];
+    };
+    list.append(...fold(rows.slice(0, first), "earlier"), ...rows.slice(first, last), ...fold(rows.slice(last), "later"));
+    section.append(el("h3", "", "How it came to this"), list);
+    if (way.cut) section.append(el("p", "sub", "The way goes on: open a step to follow it."));
+    section.append(el("h3", "", "What it says"));
+  }
+
+  /** The current fact an event holds. @param {{slot: string, value: string}} holds */
+  #holds(holds) {
+    const box = el("div", "holds"), words = el("div");
+    words.append(el("code", "", holds.slot), el("div", "", holds.value));
+    box.append(el("span", "sym fact"), words);
+    return box;
   }
 
   /** When and by whom the marks were set, once the full record has come. @param {any} item */
@@ -275,6 +357,7 @@ export class Cards {
     const drawn = ++this.drawn, graph = this.graph, host = this.host, body = this.body;
     const edge = graph.edges[index], a = edge.s, b = edge.t, first = graph.nodes[a], second = graph.nodes[b];
     body.replaceChildren();
+    this.foot.replaceChildren();
     const head = el("div");
     head.append(kindChip(`Line · ${LINE_NAME[edge.k]}`, edge.k === EDGE.similar ? SIMILAR_TINT : graph.colorOf(first.p)));
     head.append(el("h2", "", edge.k === EDGE.similar ? `${percent(edge.w)} alike` : LINE_NAME[edge.k]));
@@ -385,6 +468,7 @@ export class Cards {
     ++this.drawn;
     const graph = this.graph, host = this.host, body = this.body;
     body.replaceChildren();
+    this.foot.replaceChildren();
     /** @type {number[]} */ const written = [];
     /** @type {number[]} */ const routine = [];
     /** @type {Map<number | null, number>} */ const perProject = new Map();

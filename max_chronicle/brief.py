@@ -177,7 +177,8 @@ def _holdings(connection: sqlite3.Connection, identities: Registry, project: str
     """One line on how much the memory holds here, so that a reader knows there is something to ask."""
     where, params = identities.scope(project=project).where(domain="e.domain", project="e.project", task="e.task_id")
     records = connection.execute(
-        "SELECT COUNT(*) FROM events e WHERE e.visibility != 'raw_only' AND " + where, params).fetchone()[0]
+        "SELECT COUNT(*) FROM events e WHERE e.visibility != 'raw_only' AND COALESCE(e.category, '') != ? AND " + where,
+        (curation.CATEGORY, *params)).fetchone()[0]
     forms = identities.scope(project=project).projects
     notes = connection.execute(
         f"SELECT COUNT(*) FROM documents WHERE deleted_at_utc IS NULL AND project IN ({','.join('?' for _ in forms)})",

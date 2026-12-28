@@ -4,14 +4,14 @@
 // Used by tests/test_atlas_page.py, which copies it beside the page's modules.
 let counter = 0;
 
-export async function openPage({ data, hash = "", calm = false, W = 1400, H = 900, similar = { status: "none" }, storage = {} }) {
-  const page = { clock: 1000, frames: [], listeners: new Map(), els: new Map(), gl: null, glLog: [], inkLog: [], errors: [], workers: [], fetches: [], uniform: {}, };
+export async function openPage({ data, hash = "", calm = false, W = 1400, H = 900, similar = { status: "none" }, storage = {}, kept = {}, answer = null }) {
+  const page = { clock: 1000, frames: [], listeners: new Map(), els: new Map(), gl: null, glLog: [], inkLog: [], errors: [], workers: [], fetches: [], uniform: {}, reloads: 0, answer };
   const listen = (map) => (type, fn) => { const list = map.get(type) || []; list.push(fn); map.set(type, list); };
 
   class FakeEl {
     constructor(id) {
-      this.id = id; this.hidden = false; this.value = ""; this.textContent = ""; this.children = []; this.dataset = {}; this.title = "";
-      this.style = {}; this.width = 0; this.height = 0; this._listeners = new Map(); this._classes = new Set(); this._attrs = {}; this._ctx = null;
+      this.id = id; this.hidden = false; this.value = ""; this.textContent = ""; this.children = []; this.className = ""; this.dataset = {}; this.title = "";
+      this._self = this; this.style = {}; this.width = 0; this.height = 0; this._listeners = new Map(); this._classes = new Set(); this._attrs = {}; this._ctx = null;
       const self = this;
       this.classList = { add: (c) => self._classes.add(c), remove: (c) => self._classes.delete(c), contains: (c) => self._classes.has(c),
                          toggle: (c, on) => { const want = on === undefined ? !self._classes.has(c) : on; if (want) self._classes.add(c); else self._classes.delete(c); return want; } };
@@ -19,9 +19,14 @@ export async function openPage({ data, hash = "", calm = false, W = 1400, H = 90
     addEventListener(type, fn) { listen(this._listeners)(type, fn); }
     setAttribute(k, v) { this._attrs[k] = v; }
     getAttribute(k) { return this._attrs[k]; }
-    append(...kids) { this.children.push(...kids); }
-    replaceChildren(...kids) { this.children = kids; }
+    append(...kids) { this.children.push(...kids); this._own(kids); }
+    replaceChildren(...kids) { this.children = kids; this._own(kids); }
+    insertBefore(kid, before) { const at = this.children.indexOf(before); this.children.splice(at < 0 ? this.children.length : at, 0, kid); this._own([kid]); return kid; }
+    replaceWith(...kids) { const all = this._parent?.children; if (all) { all.splice(all.findIndex((kid) => kid._self === this._self), 1, ...kids); this._parent._own(kids); } }
+    _own(kids) { for (const kid of kids) if (kid && typeof kid === "object") kid._parent = this; }
     querySelectorAll() { return []; }
+    /** By one class only: ".marks". */
+    querySelector(selector) { return page.under(this).find((node) => String(node.className || "").split(" ").includes(selector.slice(1))) || null; }
     focus() {} showPicker() {} scrollIntoView() {} setPointerCapture() {}
     getBoundingClientRect() { return { left: 0, top: 0, width: W, height: 134 }; }
     getContext(kind) {
@@ -33,18 +38,24 @@ export async function openPage({ data, hash = "", calm = false, W = 1400, H = 90
   const lenient = (el) => new Proxy(el, { get(t, k, r) { if (k in t) return Reflect.get(t, k, t); return typeof k === "string" ? () => undefined : undefined; },
                                            set(t, k, v) { t[k] = v; return true; } });
   class HTMLInputElement extends FakeEl {}
+  class HTMLTextAreaElement extends FakeEl {}
   const get = (id) => { if (!page.els.has(id)) page.els.set(id, lenient(id === "search-input" || id === "time-date" ? new HTMLInputElement(id) : new FakeEl(id))); return page.els.get(id); };
-  get("search").hidden = true; get("tip").hidden = true; get("known").hidden = true;
+  get("toast").hidden = true; get("search").hidden = true; get("tip").hidden = true; get("known").hidden = true;
 
   const store = new Map(Object.entries(storage));
-  const location = { hash, pathname: "/ui/atlas", search: "" };
+  const location = { hash, pathname: "/ui/atlas", search: "", reload() { page.reloads++; } };
   const winListeners = page.listeners;
   const g = globalThis;
+  g.HTMLElement = FakeEl;
   g.HTMLInputElement = HTMLInputElement;
+  g.HTMLTextAreaElement = HTMLTextAreaElement;
   g.document = { getElementById: get, createElement: (tag) => lenient(new FakeEl(`<${tag}>`)), querySelectorAll: () => [], body: get("body"), createTextNode: (t) => t };
   g.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 1, matchMedia: () => ({ matches: calm }), addEventListener: listen(winListeners),
                setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (t) => clearTimeout(t) };
   g.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v) };
+  const session = new Map(Object.entries(kept));
+  g.sessionStorage = { getItem: (k) => (session.has(k) ? session.get(k) : null), setItem: (k, v) => session.set(k, v), removeItem: (k) => session.delete(k) };
+  page.session = session;
   g.location = location;
   g.history = { pushState: (_s, _t, url) => { location.hash = url.startsWith("#") ? url : ""; }, replaceState: (_s, _t, url) => { location.hash = url.startsWith("#") ? url : ""; } };
   Object.defineProperty(g, "performance", { value: { now: () => page.clock }, configurable: true, writable: true });
@@ -53,7 +64,8 @@ export async function openPage({ data, hash = "", calm = false, W = 1400, H = 90
   g.fetch = async (url, options) => {
     page.fetches.push([url, options]);
     const answer = url === "/ui/api/atlas" ? data : url === "/ui/api/atlas/similar" ? similar : (page.answer ? page.answer(url, options) : {});
-    return { ok: true, status: 200, json: async () => answer };
+    // An answer that says how it was refused stands for an HTTP error.
+    return { ok: !answer.refused, status: answer.refused || 200, json: async () => answer };
   };
   process.removeAllListeners("unhandledRejection");
   process.on("unhandledRejection", (error) => { page.errors.push(error); });
@@ -74,6 +86,10 @@ export async function openPage({ data, hash = "", calm = false, W = 1400, H = 90
   page.el = get;
   /** Every fake element under one, depth first. */
   page.under = (root) => { const out = []; const walk = (node) => { if (!node || typeof node !== "object") return; out.push(node); for (const kid of node.children || []) walk(kid); }; walk(root); return out; };
+  /** What the words of an element and of all under it say. */
+  page.said = (root) => page.under(root).map((node) => node.textContent).filter(Boolean).join(" ");
+  /** Presses the button that says so, under one element. */
+  page.press = (root, label) => { const found = page.under(root).find((node) => node.id === "<button>" && node.textContent === label); if (!found) throw new Error(`no button ${label}: ${page.said(root)}`); found.fire("click"); };
   page.settle = async () => { for (let k = 0; k < 20; k++) await new Promise((resolve) => setImmediate(resolve)); };
   page.location = location;
   /** Finishes the layout with the positions the page seeded the worker with. */

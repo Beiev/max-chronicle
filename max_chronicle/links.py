@@ -16,6 +16,10 @@ such guesses were wrong when measured, and a wrong ``replaces`` hides a true
 record. A link points to a record that existed before it, so a chain ends.
 A replacement counts while it can be seen: once the operator marks it stale, or
 it is quarantined, the record it replaced holds again.
+
+The operator can draw a link too, in the Atlas, between two records that stand
+already. Those live in the Atlas's own events, as its marks do
+(``curation.Marks.drawn``), and can be taken back.
 """
 
 from __future__ import annotations
@@ -24,13 +28,17 @@ from dataclasses import dataclass
 import json
 import re
 import sqlite3
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
+
+if TYPE_CHECKING:
+    from .curation import Marks
 
 RELATIONS = ("because_of", "replaces")
 MAX_LINKS = 10  # that one record names under one relation
 AROUND_LIMIT = 6  # neighbours shown under one relation
 TRACE_DEPTH = 5
 TRACE_NODES = 20
+PATH_NODES = 24  # records on the way of a decision, the decision among them
 LINE_CHARS = 200
 MIN_PREFIX = 8  # characters of an id that people and agents quote
 
@@ -140,24 +148,31 @@ def record(connection: sqlite3.Connection, entry: dict[str, Any], event_id: str,
                 "VALUES (?,?,?,?,?)", (event_id, relation, target, observation_id, now))
 
 
-def replacements(connection: sqlite3.Connection, *, stale: Iterable[str] = ()) -> dict[str, Replacement]:
+def replacements(connection: sqlite3.Connection, *, stale: Iterable[str] = (),
+                 drawn: Mapping[tuple[str, str, str], Any] | None = None) -> dict[str, Replacement]:
     """The events that no longer hold, by target, each with the newest record in its place.
 
     A replaced replacement leads on to the record that holds. *stale* are the
     targets the operator marked out of date: what they replaced holds again.
+    *drawn* are the links the operator drew, by (from, relation, to), each with
+    the place of its event in the order of writing (``seq``).
     """
     ignored = set(stale)
     direct: dict[str, Replacement] = {}
     try:
         rows = connection.execute(
-            f"""SELECT l.to_target, l.from_event_id, e.recorded_at_utc FROM event_links l
+            f"""SELECT e.rowid AS seq, l.to_target, l.from_event_id, e.recorded_at_utc FROM event_links l
             JOIN events e ON e.id = l.from_event_id
-            WHERE l.relation = 'replaces' AND {_VISIBLE} ORDER BY e.rowid""").fetchall()
+            WHERE l.relation = 'replaces' AND {_VISIBLE}""").fetchall()
     except sqlite3.OperationalError as exc:
         if "no such table" not in str(exc):
             raise
         return {}  # a reader of the new version beside a server that has not migrated yet
-    for target, by, since in rows:
+    named = [tuple(row) for row in rows]
+    for (source, relation, target), mark in (drawn or {}).items():
+        if relation == "replaces" and _event(connection, source.partition(":")[2]) is not None:
+            named.append((mark.seq, target, source.partition(":")[2], mark.since))
+    for _seq, target, by, since in sorted(named):
         if f"event:{by}" not in ignored:
             direct[target] = Replacement(by, since)
     held: dict[str, Replacement] = {}
@@ -182,7 +197,7 @@ def _words(row: sqlite3.Row) -> str:
 
 def _event(connection: sqlite3.Connection, event_id: str) -> sqlite3.Row | None:
     return connection.execute(
-        f"""SELECT e.id, e.recorded_at_utc, e.actor, e.project, e.category, e.text, e.why, e.payload_json
+        f"""SELECT e.rowid AS seq, e.id, e.recorded_at_utc, e.actor, e.project, e.category, e.text, e.why, e.payload_json
         FROM events e WHERE e.id = ? AND {_VISIBLE}""", (event_id,)).fetchone()
 
 
@@ -225,7 +240,7 @@ def _mentioning(connection: sqlite3.Connection, event_id: str) -> list[Edge]:
     return edges
 
 
-def outward(connection: sqlite3.Connection, target: str) -> list[Edge]:
+def outward(connection: sqlite3.Connection, target: str, marks: Marks) -> list[Edge]:
     """What the record *target* rests on, replaces and mentions: the way to its reasons."""
     kind, _, event_id = target.partition(":")
     if kind != "event":
@@ -238,6 +253,7 @@ def outward(connection: sqlite3.Connection, target: str) -> list[Edge]:
             "SELECT relation, to_target FROM event_links WHERE from_event_id = ? ORDER BY relation, to_target", (event_id,)):
         if (node := _event_of(connection, to_target)) is not None:
             edges.append(Edge(relation, *node))
+    edges += [Edge(relation, to_target) for source, relation, to_target in marks.drawn if source == target]
     edges += [Edge("replaces", f"event:{old}", slot) for old, slot in connection.execute(
         """SELECT o.event_id, o.slot_key FROM facts n JOIN fact_supersessions s ON s.new_fact_id = n.id
         JOIN facts o ON o.id = s.old_fact_id WHERE n.event_id = ? AND o.event_id IS NOT NULL AND o.event_id != n.event_id
@@ -245,7 +261,7 @@ def outward(connection: sqlite3.Connection, target: str) -> list[Edge]:
     return _once(edges + _mentioned(connection, row))
 
 
-def inward(connection: sqlite3.Connection, target: str) -> list[Edge]:
+def inward(connection: sqlite3.Connection, target: str, marks: Marks) -> list[Edge]:
     """What rests on the record *target*, replaced it or mentions it: the way to what came of it."""
     kind, _, identifier = target.partition(":")
     targets = [target]
@@ -254,6 +270,7 @@ def inward(connection: sqlite3.Connection, target: str) -> list[Edge]:
     edges = [Edge(REVERSED[row["relation"]], f"event:{row['from_event_id']}") for row in connection.execute(
         f"""SELECT l.relation, l.from_event_id FROM event_links l JOIN events e ON e.id = l.from_event_id
         WHERE l.to_target IN ({', '.join('?' for _ in targets)}) AND {_VISIBLE} ORDER BY e.rowid""", targets)]
+    edges += [Edge(REVERSED[relation], source) for source, relation, to_target in marks.drawn if to_target == target]
     if kind == "event":
         edges += [Edge("replaced_by", f"event:{new}", slot) for new, slot in connection.execute(
             """SELECT n.event_id, o.slot_key FROM facts o JOIN fact_supersessions s ON s.old_fact_id = o.id
@@ -291,15 +308,15 @@ def _line(connection: sqlite3.Connection, edge: Edge, replaced: dict[str, Replac
     return line
 
 
-def around(connection: sqlite3.Connection, target: str, replaced: dict[str, Replacement]) -> dict[str, Any]:
+def around(connection: sqlite3.Connection, target: str, marks: Marks) -> dict[str, Any]:
     """The direct links of the record *target*, by relation; a relation without any is left out.
 
     ``more`` counts the neighbours beyond AROUND_LIMIT of each relation.
     """
     view: dict[str, Any] = {}
     more: dict[str, int] = {}
-    for edge in outward(connection, target) + inward(connection, target):
-        line = _line(connection, edge, replaced)
+    for edge in outward(connection, target, marks) + inward(connection, target, marks):
+        line = _line(connection, edge, marks.replaced)
         if line is None:
             continue
         if len(view.setdefault(edge.relation, [])) < AROUND_LIMIT:
@@ -309,7 +326,7 @@ def around(connection: sqlite3.Connection, target: str, replaced: dict[str, Repl
     return view | ({"more": more} if more else {})
 
 
-def trace(connection: sqlite3.Connection, target: str, direction: str, replaced: dict[str, Replacement]) -> dict[str, Any]:
+def trace(connection: sqlite3.Connection, target: str, direction: str, marks: Marks) -> dict[str, Any]:
     """The chain from the record *target*: ``why`` to its reasons, ``effect`` to what came of it.
 
     A line per record in reading order, ``depth`` steps away; each record once,
@@ -322,13 +339,13 @@ def trace(connection: sqlite3.Connection, target: str, direction: str, replaced:
 
     def follow(node: str, depth: int) -> None:
         nonlocal cut
-        for edge in step(connection, node):
+        for edge in step(connection, node, marks):
             if edge.target in seen:
                 continue
             if depth > TRACE_DEPTH or len(chain) >= TRACE_NODES:
                 cut = True
                 return
-            line = _line(connection, edge, replaced)
+            line = _line(connection, edge, marks.replaced)
             if line is None:
                 continue
             seen.add(edge.target)
@@ -337,3 +354,53 @@ def trace(connection: sqlite3.Connection, target: str, direction: str, replaced:
 
     follow(target, 1)
     return {"chain": chain} | ({"cut": True} if cut else {})
+
+
+def path(connection: sqlite3.Connection, target: str, marks: Marks) -> dict[str, Any] | None:
+    """The way the record *target* came to be and what came of it, oldest first; None when it is linked to nothing.
+
+    Each step says how it is tied to earlier steps (``ties``), in its own words
+    first: what it replaces, what it rests on, what it mentions. ``cut`` says
+    that the way goes on past PATH_NODES records or TRACE_DEPTH steps.
+    """
+    found = {target}
+    out: dict[str, list[Edge]] = {}
+    cut = False
+
+    def leaving(node: str) -> list[Edge]:
+        if node not in out:
+            out[node] = outward(connection, node, marks)
+        return out[node]
+
+    walks: tuple[Callable[[str], list[Edge]], ...] = (leaving, lambda node: inward(connection, node, marks))
+    for walk in walks:
+        seen, ring = {target}, [target]
+        for depth in range(TRACE_DEPTH + 1):
+            following = [edge for node in ring for edge in walk(node) if edge.target not in seen]
+            ring = []
+            for edge in following:
+                if edge.target in seen or _line(connection, edge, marks.replaced) is None:
+                    continue
+                if depth == TRACE_DEPTH or len(found) >= PATH_NODES:
+                    cut = True
+                    break
+                seen.add(edge.target)
+                found.add(edge.target)
+                ring.append(edge.target)
+    if len(found) == 1:
+        return None
+    steps, order = [], {}
+    for node in found:
+        kind, _, identifier = node.partition(":")
+        if kind == "note":
+            row = connection.execute("SELECT title, modified_at_utc FROM documents WHERE id = ?", (identifier,)).fetchone()
+            step = {"id": node, "when": row["modified_at_utc"], "kind": "note", "text": row["title"]}
+        else:
+            row = _event(connection, identifier)
+            order[node] = row["seq"]  # two records of one second stand as they were written
+            step = {"id": node, "when": row["recorded_at_utc"], "kind": row["category"], "agent": row["actor"], "text": row["text"]}
+        step["ties"] = [{"relation": edge.relation, "to": edge.target} | ({"fact": edge.slot} if edge.slot else {})
+                        for edge in leaving(node) if edge.target in found]
+        steps.append(step | {key: value for key, value in marks.labels(node).items() if key != "pinned"})
+    steps.sort(key=lambda step: (step["when"] or "", order.get(step["id"], 0)))
+    return {"steps": steps} | ({"cut": True} if cut else {})

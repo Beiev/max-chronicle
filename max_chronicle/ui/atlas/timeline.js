@@ -71,6 +71,8 @@ export class Timeline {
     this.from = 0;
     /** @type {[number, number]} */ this.view = [0, this.days];
     /** @type {number | null} */ this.hover = null;
+    /** The days of the steps of a way, marked on the river; past: that step no longer holds. @type {{day: number, past: boolean}[]} */
+    this.marks = [];
     this.width = 0; this.height = 0;
     this.streams = this.#streams(options.moments);
     this.#bind();
@@ -241,6 +243,14 @@ export class Timeline {
       for (let d = first; d <= last; d++) base[d] += series[d] * unit[d];
     });
     ctx.globalAlpha = 1;
+    for (const { day, past } of this.marks) {
+      const x = this.x(day);
+      ctx.fillStyle = past ? `rgba(${INK}, 0.4)` : BRASS;
+      ctx.fillRect(x - 0.5, 9, 1, h - AXIS - 9);
+      ctx.beginPath();
+      ctx.arc(x, 9, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // the axis: months, and days once the view is narrow enough to tell them apart
     ctx.font = "10px -apple-system, BlinkMacSystemFont, sans-serif";
