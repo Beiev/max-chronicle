@@ -79,6 +79,7 @@ from .agent_surface import get_items, index_view, task_view, write_receipt
 from .liveness import BackgroundEmbedder, LoopMonitor
 from .scheduler import Scheduler
 from .notes import note_settings, read_note, sync_notes
+from .asks import Ask
 from .memory import Checkpoint, FactInput
 from .memory import task_context as read_task_context
 
@@ -186,6 +187,10 @@ BECAUSE_OF_ARG = Annotated[
 REPLACES_ARG = Annotated[
     list[str] | None,
     Field(max_length=10, description="Ids of events that no longer hold, as a whole, because of this one: recall ranks them lower and points here. A fact is replaced with fact.supersedes instead; for a correction in part name the event in because_of."),
+]
+ASK_ARG = Annotated[
+    Ask | None,
+    Field(description="A question only the operator can settle: two records disagree and nothing decides between them, or the work waits for a word of the operator. Say in `why` what the answer rests on. It waits on the operator's page; the answer comes back as a decision on this task."),
 ]
 TRACE_ARG = Annotated[
     Literal["why", "effect"] | None,
@@ -1141,7 +1146,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
             "`source_files` as evidence (archived, secrets redacted). `fact` sets, replaces or "
             "retires a current value under a slot; `checkpoint` hands a task over (needs project "
             "and task_id), and with status `completed` closes it. `because_of` names the records this one rests on, "
-            "`replaces` those it puts out of date. Unknown but well-formed categories are stored as `note`. "
+            "`replaces` those it puts out of date; `ask` puts a question to the operator. Unknown but well-formed categories are stored as `note`. "
             f"{WRITE_DESCRIPTION}"
         ),
     )
@@ -1159,6 +1164,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         checkpoint: Annotated[Checkpoint | None, Field(description="Structured handoff for the next agent; requires project/task_id.")] = None,
         because_of: BECAUSE_OF_ARG = None,
         replaces: REPLACES_ARG = None,
+        ask: ASK_ARG = None,
         fact: Annotated[FactInput | None, Field(description="Explicit current assertion, e.g. {\"slot\": \"deploy.target\", \"value\": \"staging\", \"kind\": \"decision\"}. Changing a slot requires the previous fact ID in supersedes.")] = None,
         ctx: Context | None = None,
     ) -> dict:
@@ -1183,6 +1189,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
                 "fact": fact.model_dump() if fact else None,
                 "because_of": because_of,
                 "replaces": replaces,
+                "ask": ask.model_dump(exclude_none=True) if ask else None,
                 "domain": domain,
                 "category": category,
                 "project": project,

@@ -18,13 +18,17 @@ one more event. What holds now is the latest action on each memory:
   leaves it out; a note, a file Chronicle only indexes, is left out where
   notes are read. The history keeps it, and restoring it brings it back.
 
+What the operator answers on the page of what waits (``waiting``) is folded here
+too: the links an answer draws, the records it finds out of date and the tasks
+it closes or puts to rest hold while that one event can be seen.
+
 Only the Atlas's own events by the operator count: an agent can record the
 category, not the action.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 import json
 import re
@@ -68,10 +72,13 @@ _TEXTS = {
 GUARD_SOURCE = "operator_duplicate"
 _TARGET = re.compile(r"(event|note):([A-Za-z0-9][A-Za-z0-9_.-]{0,127})")
 # In the order the events were written: a clock set back must not reorder two actions.
-_FOLD = f"""SELECT rowid AS seq, id, recorded_at_utc, actor, json_extract(payload_json, '$.curation') AS curation
-    FROM events WHERE category = '{CATEGORY}' AND source_kind = '{SOURCE_KIND}' AND actor = '{OPERATOR}'
-      AND visibility != 'raw_only'
+# An answer that an agent has to carry out is a decision, so its category does not tell it.
+_FOLD = f"""SELECT rowid AS seq, id, recorded_at_utc, actor, category, json_extract(payload_json, '$.curation') AS curation,
+      (SELECT MIN(o.recorded_at_utc) FROM event_observations o WHERE o.event_id = events.id) AS observed
+    FROM events WHERE source_kind = '{SOURCE_KIND}' AND actor = '{OPERATOR}' AND visibility != 'raw_only'
+      AND json_type(payload_json, '$.curation') = 'object'
     ORDER BY rowid"""
+ANSWERS = ("yes", "old", "no", "later")
 
 
 @dataclass(frozen=True)
@@ -94,6 +101,28 @@ class Mark:
         return view
 
 
+@dataclass(frozen=True)
+class Answer:
+    """What the operator said to one question of the page of what waits, and what it changed.
+
+    ``key`` is the question: ``event:<id>`` of a record that asks, or the name
+    of a rule of the page. ``yes`` agrees with what was suggested, ``old`` says
+    that the older record holds, ``no`` leaves things as they are, ``later``
+    puts the question off until ``until``. ``tasks`` are the tasks it was about.
+    ``when`` is as fine as the time of a task's own records, to tell which came first.
+    """
+
+    key: str
+    said: str
+    mark: Mark
+    when: str
+    replaces: tuple[tuple[str, str], ...] = ()  # (the record that holds, the one it replaces)
+    stale: tuple[str, ...] = ()
+    tasks: tuple[tuple[str | None, str], ...] = ()
+    state: str | None = None  # what the tasks became
+    until: str | None = None
+
+
 @dataclass
 class Marks:
     """The marks that hold now, by target (``event:<id>`` or ``note:<id>``)."""
@@ -104,6 +133,7 @@ class Marks:
     replaced: dict[str, links.Replacement] = field(default_factory=dict)
     # The links the operator drew, by (from, relation, to): the later record first.
     drawn: dict[tuple[str, str, str], Mark] = field(default_factory=dict)
+    answers: list[Answer] = field(default_factory=list)
 
     def outdated(self, target: str) -> bool:
         """Whether *target* no longer holds: the operator said so, or a newer record replaces it."""
@@ -140,6 +170,42 @@ def parse_target(value: Any) -> str:
     return value.strip()
 
 
+def _actions(connection: sqlite3.Connection, without: str | None = None) -> Iterator[tuple[sqlite3.Row, dict[str, Any]]]:
+    """The operator's actions in the order they were written, each with its event; a malformed one is passed over."""
+    for row in connection.execute(_FOLD):
+        action = json.loads(row["curation"])
+        if row["id"] != without and (row["category"] == CATEGORY or action.get("action") == "answer"):
+            yield row, action
+
+
+def _pairs(value: Any) -> tuple[tuple[Any, str], ...]:
+    """The two-item lists of a stored list; anything else in it is left out."""
+    return tuple((one[0], one[1]) for one in value if isinstance(one, list) and len(one) == 2 and isinstance(one[1], str)
+                 and isinstance(one[0], (str, type(None)))) if isinstance(value, list) else ()
+
+
+def _answer(row: sqlite3.Row, action: dict[str, Any]) -> Answer | None:
+    key, said = action.get("target"), action.get("said")
+    if not isinstance(key, str) or said not in ANSWERS:
+        return None
+    mark = Mark(row["recorded_at_utc"], row["actor"], row["id"], seq=row["seq"])
+    state = action.get("state")
+    return Answer(
+        key, said, mark, row["observed"] or row["recorded_at_utc"], state=state if state in ("completed", "cancelled", "dormant") else None,
+        until=action["until"] if isinstance(action.get("until"), str) else None, tasks=_pairs(action.get("tasks")),
+        replaces=tuple(pair for pair in _pairs(action.get("replaces")) if all(one and _TARGET.fullmatch(one) for one in pair)),
+        stale=tuple(one for one in action.get("stale") or () if isinstance(one, str) and _TARGET.fullmatch(one)))
+
+
+def task_words(connection: sqlite3.Connection) -> dict[tuple[str | None, str], tuple[str, str]]:
+    """What the operator said last of a task on the page of what waits: (project, task id) -> (when, status)."""
+    words = {}
+    for row, action in _actions(connection):
+        if action.get("action") == "answer" and (answer := _answer(row, action)) is not None and answer.state:
+            words |= {task: (answer.when, answer.state) for task in answer.tasks}
+    return words
+
+
 def marks(connection: sqlite3.Connection, *, without: str | None = None) -> Marks:
     """The marks that hold now, from the Atlas's events in the order they were written.
 
@@ -147,14 +213,12 @@ def marks(connection: sqlite3.Connection, *, without: str | None = None) -> Mark
     malformed; nor the event *without* (one being written).
     """
     current = Marks()
-    for row in connection.execute(_FOLD):
-        if row["id"] == without:
-            continue
-        try:
-            action = json.loads(row["curation"] or "null")
-        except ValueError:
-            continue
-        if not isinstance(action, dict):
+    for row, action in _actions(connection, without):
+        if action.get("action") == "answer":
+            if (answer := _answer(row, action)) is not None:
+                current.answers.append(answer)
+                current.stale |= {target: answer.mark for target in answer.stale}
+                current.drawn |= {(new, "replaces", old): answer.mark for new, old in answer.replaces}
             continue
         target, of = action.get("target"), action.get("of")
         if not isinstance(target, str) or not _TARGET.fullmatch(target):

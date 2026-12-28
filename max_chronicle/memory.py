@@ -16,8 +16,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import curation, links
-from .identity import UNKNOWN_AGENT, Registry, Scope, fold_sql
+from . import asks, curation, links
+from .identity import UNKNOWN_AGENT, Registry, Scope, fold, fold_sql
 from .store import config_from_manifest, guard_visibility, open_connection
 
 Item = Annotated[str, Field(min_length=1, max_length=1000)]
@@ -131,6 +131,10 @@ def validate_entry(entry: dict[str, Any]) -> None:
         if not fact["retire"]:  # absent, as before 0.34, so an old request keeps its hash
             del fact["retire"]
         entry["fact"] = fact
+    if entry.get("ask") is None:
+        entry.pop("ask", None)
+    else:
+        entry["ask"] = asks.validate(entry["ask"])
     for relation in links.RELATIONS:
         named = entry.get(relation)
         if named is None:
@@ -162,8 +166,8 @@ def _request_input(entry: dict[str, Any]) -> dict[str, Any]:
     for key in ("project", "domain"):
         if entry.get(f"{key}_raw") is not None:
             material[key] = entry[f"{key}_raw"]
-    # Only when given: a request from before 0.35 keeps its hash.
-    return material | {relation: entry[relation] for relation in links.RELATIONS if entry.get(relation)}
+    # Only when given: a request from before 0.35 (links) or 0.37 (ask) keeps its hash.
+    return material | {key: entry[key] for key in (*links.RELATIONS, "ask") if entry.get(key)}
 
 
 # Part of every request hash since 0.13.0, so hashes 0.12.0 stored and hashes
@@ -532,9 +536,11 @@ def task_states(
     ``state`` is active, blocked, dormant, completed or cancelled. The newest
     statement counts: a checkpoint's own ``status`` or a visible ``task.status``
     fact in any domain (a quarantined one does not). A later checkpoint that
-    names next steps reopens a closed task. An open task without any record for
-    DORMANT_AFTER_DAYS is dormant; a record of category maintenance does not count. A task is one project and task id under any
-    of their spellings (FR-14).
+    names next steps reopens a closed task. The operator's word from the page
+    of what waits counts as one, and can put a task to rest: asleep until its
+    next record. An open task without any record for DORMANT_AFTER_DAYS is
+    dormant; a record of category maintenance does not count. A task is one
+    project and task id under any of their spellings (FR-14).
     """
     return _task_states(connection, identities, identities.scope(domain=domain, project=project), now)
 
@@ -585,6 +591,14 @@ def _task_states(connection, identities: Registry, scope: Scope, now: datetime |
         key = (row[0], row[1])
         if key not in said or said[key][0] <= row[2]:
             said[key] = (row[2], _STATUS_WORDS.get(row[3], row[3]))
+    # What the operator said on the page of what waits: a task closed, or put to rest until somebody works on it.
+    resting: dict[tuple, str] = {}
+    for (project, task_id), (when, status) in curation.task_words(connection).items():
+        key = (identities.project(project), fold(task_id))
+        if status == "dormant":
+            resting[key] = when
+        elif key not in said or said[key][0] <= when:
+            said[key] = (when, status)
     asleep_since = ((now or datetime.now(timezone.utc)) - timedelta(days=DORMANT_AFTER_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     tasks = []
     for row in latest:
@@ -596,7 +610,7 @@ def _task_states(connection, identities: Registry, scope: Scope, now: datetime |
         last = max(touched.get(key, ""), observation["recorded_at_utc"])
         if status in CLOSED_TASK_STATUSES and not (observation["recorded_at_utc"] > when and next_steps):
             state = status
-        elif last < asleep_since:
+        elif last < asleep_since or last <= resting.get(key, ""):
             state = "dormant"
         else:
             state = "blocked" if status == "blocked" else "active"

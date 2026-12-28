@@ -1138,7 +1138,7 @@ def _event_row_to_entry(row: sqlite3.Row) -> dict[str, Any]:
         "session_id": payload.get("session_id"),
         "checkpoint": payload.get("checkpoint"),
         "fact": payload.get("fact"),
-        **{relation: payload[relation] for relation in RELATIONS if payload.get(relation)},
+        **{key: payload[key] for key in (*RELATIONS, "ask") if payload.get(key)},
         "recorded_at": row["occurred_at_utc"],
         "agent": payload.get("agent") or row["actor"],
         "branch": payload.get("branch"),
