@@ -39,7 +39,7 @@ import time
 from typing import Any
 import zlib
 
-from . import curation, links
+from . import curation, links, waiting
 from .agent_surface import get_items, gist, index_view
 from .brief import _read_only
 from .embeddings import active_profile
@@ -725,12 +725,12 @@ def page() -> bytes:
     return (UI_DIR / "index.html").read_bytes()
 
 
-def static_file(name: str) -> tuple[bytes, str] | None:
-    """One of the page's scripts or styles by its bare file name, and its type; None for anything else."""
+def static_file(name: str, folder: Path = UI_DIR) -> tuple[bytes, str] | None:
+    """One of a page's scripts or styles by its bare file name, and its type; None for anything else."""
     match = _STATIC_NAME.fullmatch(name)
     if match is None:
         return None
-    path = UI_DIR / name
+    path = folder / name
     if not path.is_file():
         return None
     return path.read_bytes(), _STATIC_TYPES[match[1]]
@@ -741,8 +741,9 @@ def graph_payload(manifest: dict[str, Any]) -> dict[str, Any]:
     with _read_only(config) as connection:
         connection.execute("BEGIN")
         graph = build_graph(connection, config.identities)
+        waits = waiting.count(connection, config.identities)
         connection.rollback()
-    return graph
+    return graph | {"waiting": waits}
 
 
 def _copy_label(connection, target: str) -> str | None:

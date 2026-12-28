@@ -30,7 +30,7 @@ from pydantic import Field
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 
-from . import __version__, atlas, curation, edits, embeddings, server_address, viewer
+from . import __version__, atlas, curation, edits, embeddings, server_address, viewer, waiting
 
 from .automation import load_automation_config
 from .config import (
@@ -637,14 +637,19 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         match segments:
             case ["atlas"] | ["atlas", ""]:
                 return Response(atlas.page(), media_type="text/html; charset=utf-8", headers=headers)
-            case ["static", "atlas", name]:
-                found = atlas.static_file(name)
+            case ["waiting"] | ["waiting", ""]:
+                return Response((waiting.UI_DIR / "index.html").read_bytes(), media_type="text/html; charset=utf-8", headers=headers)
+            case ["static", "atlas" | "waiting" as page, name]:
+                found = atlas.static_file(name, waiting.UI_DIR if page == "waiting" else atlas.UI_DIR)
                 if found is None:
                     return PlainTextResponse("Not found\n", status_code=404, headers=headers)
                 return Response(found[0], media_type=found[1], headers=headers)
             case ["api", "atlas"]:
                 actions = {"enabled": writes_allowed, "token": action_token if writes_allowed else None}
                 work = lambda: atlas.graph_payload(manifest()) | {"actions": actions}  # noqa: E731
+            case ["api", "waiting"]:
+                actions = {"enabled": writes_allowed, "token": action_token if writes_allowed else None}
+                work = lambda: waiting.payload(manifest()) | {"actions": actions}  # noqa: E731
             case ["api", "atlas", "similar"]:
                 work = lambda: atlas.similar_payload(manifest(), similar_refresher)  # noqa: E731
             case ["api", "item"]:
@@ -680,7 +685,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         if not viewer.allowed(request.headers):
             return PlainTextResponse("Forbidden\n", status_code=403)
         segments = viewer.segments_of(request.scope.get("raw_path") or request.url.path)
-        if segments[:1] in (["atlas"], ["static"], ["api"]):
+        if segments[:1] in (["atlas"], ["waiting"], ["static"], ["api"]):
             return await route_atlas(request, segments)
         query = dict(request.query_params)
         health = _runtime_health()

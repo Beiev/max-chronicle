@@ -142,6 +142,9 @@ async function main() {
   const { nodes, n, edges, days } = graph;
   /** @type {{enabled: boolean, token: string | null}} */
   const actions = data.actions || { enabled: false, token: null };
+  const waits = $("waits");
+  waits.hidden = !data.waiting;
+  waits.textContent = data.waiting ? `${number.format(data.waiting)} waiting for you` : "";
   const pins = new Set(/** @type {number[]} */ ([...graph.pinned.keys()].filter((i) => graph.pinned[i])));
   loadingText.textContent = `Mapping ${number.format(n)} memories…`;
 

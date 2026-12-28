@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+from pathlib import Path
 import sqlite3
 from typing import Any
 
@@ -31,6 +32,7 @@ from .memory import CLOSED_TASK_STATUSES, OPEN_TASK_STATES, task_states
 from .redaction import redact
 from .store import config_from_manifest, open_connection, set_event_memory_guard, utc_now
 
+UI_DIR = Path(__file__).resolve().parent / "ui" / "waiting"
 WRITTEN_BY = "max_chronicle.waiting.answer"
 GUARD_SOURCE = "operator_unanswered"
 SILENT_DAYS = 30  # of a whole project before the page offers to close its tasks
@@ -191,9 +193,10 @@ def _record(connection: sqlite3.Connection, target: str) -> sqlite3.Row | None:
     return connection.execute("SELECT recorded_at_utc, text FROM events WHERE id = ?", (target.partition(":")[2],)).fetchone()
 
 
-def _side(connection: sqlite3.Connection, target: str, said: str | None) -> dict[str, Any]:
+def _side(connection: sqlite3.Connection, target: str, said: str | None, *, asks: bool = False) -> dict[str, Any]:
+    """One of two records at odds; the day of one that *asks* is the day of the question, not of what holds."""
     row = _record(connection, target)
-    return {"when": row["recorded_at_utc"] if row else None, "text": _plain(said or (row["text"] if row else None))}
+    return {"when": row["recorded_at_utc"] if row and not asks else None, "text": _plain(said or (row["text"] if row else None))}
 
 
 def _public(connection: sqlite3.Connection, row: Row) -> dict[str, Any]:
@@ -209,7 +212,7 @@ def _public(connection: sqlite3.Connection, row: Row) -> dict[str, Any]:
             view["task"] = {"project": row.project, "task_id": row.ask["task_id"]}
         if row.replaces:
             by, olds = row.replaces[0][0], [old for _, old in row.replaces]
-            view |= {"was": _side(connection, olds[0], words.get("was")), "now": _side(connection, by, words.get("now"))}
+            view |= {"was": _side(connection, olds[0], words.get("was")), "now": _side(connection, by, words.get("now"), asks=by == row.key)}
             view["sources"] = [{"id": one, "when": _side(connection, one, None)["when"]} for one in (*olds, by) if one != row.key
                                ] + view["sources"]
     if row.tasks:

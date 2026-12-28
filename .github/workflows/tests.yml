@@ -40,6 +40,8 @@ jobs:
             --module es2022 --moduleResolution bundler --lib es2022,dom,dom.iterable main.js
           npx --yes --package typescript@5.6.3 tsc --noEmit --allowJs --checkJs --strict --target es2022 \
             --module es2022 --lib es2022,webworker layout.worker.js
+          cd ../waiting && npx --yes --package typescript@5.6.3 tsc --noEmit --allowJs --checkJs --strict --target es2022 \
+            --module es2022 --moduleResolution bundler --lib es2022,dom,dom.iterable waiting.js
       - name: Build distributions
         run: python -m build
       - name: Verify installed wheel outside checkout

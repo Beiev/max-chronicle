@@ -45,6 +45,8 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 .mark::after { content: ""; width: 3px; height: 3px; border-radius: 50%; background: var(--brass); }
 .search-btn { display: flex; align-items: center; gap: 28px; height: 36px; padding: 0 8px 0 13px; border-radius: 9px; color: var(--muted); cursor: pointer; transition: border-color 0.2s, color 0.2s; }
 .search-btn:hover { color: var(--ink-soft); border-color: var(--line-strong); }
+.waits { height: 36px; padding: 0 13px; border-radius: 9px; color: var(--brass); font-size: 13px; line-height: 34px; text-decoration: none; white-space: nowrap; }
+.waits:hover { border-color: var(--line-strong); color: var(--ink); }
 .mode { display: flex; gap: 2px; height: 36px; padding: 3px; border-radius: 9px; }
 .mode button { border: 0; background: none; color: var(--muted); font-size: 12px; padding: 0 10px; border-radius: 6px; cursor: pointer; transition: color 0.2s, background 0.2s; }
 .mode button:hover { color: var(--ink-soft); }
@@ -89,6 +91,10 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 
 /* how to move around */
 .hint { position: fixed; left: 50%; bottom: 216px; transform: translateX(-50%); z-index: 7; display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; border-radius: 9px; font-size: 12px; color: var(--ink-soft); max-width: calc(100vw - 32px); animation: rise 0.5s var(--ease) both; }
+/* beside an open panel, not over it */
+@media (min-width: 761px) {
+  body:has(.panel.open) .hint { left: calc((100vw - 436px) / 2); max-width: calc(100vw - 468px); }
+}
 .hint-text { display: flex; flex-wrap: wrap; gap: 6px 16px; max-width: 720px; }
 .hint .how { white-space: nowrap; }
 .hint kbd { margin: 0 4px 0 0; }

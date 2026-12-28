@@ -492,7 +492,8 @@ OPEN_TASK_STATES = ("active", "blocked")
 # A task nobody touched for this long is asleep, not open: it leaves the brief,
 # keeps its checkpoint, and wakes with the next record. Silence never closes it.
 DORMANT_AFTER_DAYS = 14
-# Upkeep of the memory itself (a fact corrected, a record tidied) is not work on the task.
+# Upkeep of the memory itself (a fact corrected, a record tidied) is not work on the task; nor is a question to
+# the operator, whose answer is.
 UPKEEP_CATEGORY = "maintenance"
 # What agents wrote in task.status facts before the checkpoint had a status.
 _STATUS_WORDS = {"done": "completed", "closed": "completed", "finished": "completed", "canceled": "cancelled",
@@ -539,8 +540,9 @@ def task_states(
     names next steps reopens a closed task. The operator's word from the page
     of what waits counts as one, and can put a task to rest: asleep until its
     next record. An open task without any record for DORMANT_AFTER_DAYS is
-    dormant; a record of category maintenance does not count. A task is one
-    project and task id under any of their spellings (FR-14).
+    dormant; a record of category maintenance does not count, nor a question to
+    the operator. A task is one project and task id under any of their
+    spellings (FR-14).
     """
     return _task_states(connection, identities, identities.scope(domain=domain, project=project), now)
 
@@ -572,7 +574,8 @@ def _task_states(connection, identities: Registry, scope: Scope, now: datetime |
     touched = {(row[0], row[1]): row[2] for row in connection.execute(
         "SELECT " + project_sql + " AS task_project, " + fold_sql("o.task_id") + " AS task_key, MAX(o.recorded_at_utc) "
         "FROM event_observations o JOIN events e ON e.id=o.event_id WHERE " + where + " AND o.task_id IS NOT NULL "
-        "AND COALESCE(e.category, '') != ? GROUP BY task_project, task_key", (*project_params, *params, UPKEEP_CATEGORY))}
+        "AND COALESCE(e.category, '') != ? AND json_type(o.payload_json,'$.ask') IS NULL GROUP BY task_project, task_key",
+        (*project_params, *params, UPKEEP_CATEGORY))}
     said: dict[tuple, tuple[str, str]] = {}  # task -> (when, status), the newest statement
     for row in connection.execute(
         "SELECT " + project_sql + " AS task_project, " + fold_sql("o.task_id") + " AS task_key, o.recorded_at_utc, "

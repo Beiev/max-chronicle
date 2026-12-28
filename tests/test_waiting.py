@@ -85,11 +85,10 @@ def test_nothing_waits_in_a_memory_without_questions(loaded_manifest) -> None:
 def test_an_answer_for_an_agent_is_a_decision_on_its_task(loaded_manifest) -> None:
     _task(loaded_manifest, "disk", days=20)
     asked = _record(loaded_manifest, "The export takes 200 GB", why="Nobody read it since May", task_id="disk", ask=ASK)
-    _age(loaded_manifest, asked, 20)
     row = _rows(loaded_manifest)[asked]
     assert (row["section"], row["settles"], row["question"], row["suggest"], row["other"], row["why"]) == (
         "answer", False, "Delete the old export?", "Delete it", "Keep it", "Nobody read it since May")
-    assert _states(loaded_manifest)["demo/disk"] == "dormant"
+    assert _states(loaded_manifest)["demo/disk"] == "dormant"  # a question is not work on the task
 
     done = _say(loaded_manifest, asked)
     assert _rows(loaded_manifest) == {}
@@ -196,6 +195,7 @@ def test_the_asking_record_can_itself_be_what_holds(loaded_manifest) -> None:
         "question": "What does a minute cost?", "suggest": "$3", "if_agreed": {"replace": [old]}})
     row = _rows(loaded_manifest)[asked]
     assert (row["was"]["text"], row["now"]["text"]) == ("A minute is $1, a photo is $2", "A minute is $3, a photo is $2")
+    assert row["was"]["when"] and row["now"]["when"] is None  # the day of the question is not the day of the price
     _say(loaded_manifest, asked)
     assert get_items(loaded_manifest, [old])["items"][0]["replaced_by"] == asked
 
