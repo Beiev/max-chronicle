@@ -303,6 +303,8 @@ def _gitignore_template() -> str:
 chronicle.db-shm
 chronicle.db-wal
 chronicle.db.bak-*
+chat-inbox.db
+chat-inbox.db-journal
 chronicle-artifacts/
 chronicle-snapshots.jsonl
 ssot-ledger.jsonl
