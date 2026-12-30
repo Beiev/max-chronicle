@@ -40,7 +40,10 @@ evidence. Use the same `project` and `task_id` as every other agent on the work.
 3. **Record.** `record_event` for decisions, milestones and findings, with `why`
    and `source_files`. A rule or current value goes in `fact` with a slot; replace
    one with `fact.supersedes`, take out one that no longer holds with
-   `fact.retire`. Reuse `request_id` unchanged on a retry.
+   `fact.retire`. Reuse `request_id` unchanged on a retry. When two records
+   disagree and nothing decides between them, or the work waits for a word of the
+   operator, put the question in `ask` with the answer you suggest; it waits on
+   the operator's page and comes back as a decision on the task.
 4. **Hand off.** Before switching context, record a `checkpoint`: completed work,
    verification actually run, open questions, next steps. When the task is
    finished, its last checkpoint says `status: completed`.

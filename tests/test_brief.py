@@ -199,7 +199,7 @@ def test_a_task_nobody_touched_for_two_weeks_is_asleep_not_open(loaded_manifest)
     brief = _brief(loaded_manifest, project="alpha")
 
     assert "Slow work" in brief["text"] and "Forgotten work" not in brief["text"]
-    assert "asleep, no record for two weeks or more: old" in brief["text"]
+    assert "asleep, nobody works on them now: old" in brief["text"]
     assert ", blocked): Needs a key" in brief["text"] and brief["counts"]["open_tasks"] == 2
 
 

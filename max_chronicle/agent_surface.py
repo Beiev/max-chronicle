@@ -308,6 +308,8 @@ def get_items(manifest: dict[str, Any], ids: list[str], *, trace: str | None = N
                 item["event"] = item["event"] | marks.labels(item["event"]["id"])
                 labels = {key: value for key, value in item["event"].items() if key == "stale"}
             items.append(item | labels)
+    from .waiting import standing  # noqa: PLC0415 - it reads the memory this module shows
+
     with open_connection(config) as connection:
-        items = [item | _linked(connection, item, trace, marks) for item in items]
+        items = [item | standing(item, marks) | _linked(connection, item, trace, marks) for item in items]
     return {"items": items, "missing": missing}

@@ -305,6 +305,7 @@ def cmd_record(args: argparse.Namespace) -> int:
         "why": args.why,
         "because_of": args.because_of,
         "replaces": args.replaces,
+        "ask": json.loads(Path(args.ask_file).read_text()) if args.ask_file else None,
         "source_files": args.source_file or [],
     }
     stored = record_event(
@@ -1035,6 +1036,8 @@ def build_parser() -> argparse.ArgumentParser:
                           help="A record this one rests on: event:<id>, fact:<id> or note:<id>; repeat for more")
     p_record.add_argument("--replaces", action="append", metavar="ID",
                           help="An event that no longer holds because of this one; repeat for more")
+    p_record.add_argument("--ask-file", default=None,
+                          help="JSON question for the operator: question, suggest, optional other, was, now, if_agreed")
     p_record.add_argument("--source-file", action="append", help="Source file path")
     p_record.set_defaults(handler=cmd_record)
 

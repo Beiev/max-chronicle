@@ -40,6 +40,8 @@ jobs:
             --module es2022 --moduleResolution bundler --lib es2022,dom,dom.iterable main.js
           npx --yes --package typescript@5.6.3 tsc --noEmit --allowJs --checkJs --strict --target es2022 \
             --module es2022 --lib es2022,webworker layout.worker.js
+          cd ../waiting && npx --yes --package typescript@5.6.3 tsc --noEmit --allowJs --checkJs --strict --target es2022 \
+            --module es2022 --moduleResolution bundler --lib es2022,dom,dom.iterable waiting.js
       - name: Build distributions
         run: python -m build
       - name: Verify installed wheel outside checkout
@@ -73,8 +75,14 @@ jobs:
           # The Atlas ships its page and scripts in the wheel, and maps the record.
           curl -fsS -m 5 http://127.0.0.1:18093/ui/atlas | grep -q "/ui/static/atlas/main.js"
           for file in main.js model.js shape.js gas.js far.js camera.js render.js sky.js ink.js pick.js cards.js panel.js timeline.js urlstate.js \
-                      layout.worker.js atlas.css; do
+                      layout.worker.js way.js edit.js atlas.css; do
             curl -fsS -m 5 -o /dev/null "http://127.0.0.1:18093/ui/static/atlas/$file"
           done
+          # So does the page of what waits.
+          curl -fsS -m 5 http://127.0.0.1:18093/ui/waiting | grep -q "/ui/static/waiting/waiting.js"
+          for file in waiting.js words.js waiting.css; do
+            curl -fsS -m 5 -o /dev/null "http://127.0.0.1:18093/ui/static/waiting/$file"
+          done
+          curl -fsS -m 5 http://127.0.0.1:18093/ui/api/waiting | grep -q '"rows"'
           curl -fsS -m 10 -o "$RUNNER_TEMP/atlas.json" http://127.0.0.1:18093/ui/api/atlas
           grep -q "Smoke test decision" "$RUNNER_TEMP/atlas.json"

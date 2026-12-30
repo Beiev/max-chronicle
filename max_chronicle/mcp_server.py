@@ -30,7 +30,7 @@ from pydantic import Field
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 
-from . import __version__, atlas, curation, edits, embeddings, server_address, viewer
+from . import __version__, atlas, curation, edits, embeddings, server_address, viewer, waiting
 
 from .automation import load_automation_config
 from .config import (
@@ -79,6 +79,7 @@ from .agent_surface import get_items, index_view, task_view, write_receipt
 from .liveness import BackgroundEmbedder, LoopMonitor
 from .scheduler import Scheduler
 from .notes import note_settings, read_note, sync_notes
+from .asks import Ask
 from .memory import Checkpoint, FactInput
 from .memory import task_context as read_task_context
 
@@ -186,6 +187,10 @@ BECAUSE_OF_ARG = Annotated[
 REPLACES_ARG = Annotated[
     list[str] | None,
     Field(max_length=10, description="Ids of events that no longer hold, as a whole, because of this one: recall ranks them lower and points here. A fact is replaced with fact.supersedes instead; for a correction in part name the event in because_of."),
+]
+ASK_ARG = Annotated[
+    Ask | None,
+    Field(description="What only the operator can settle: records disagree and nothing decides between them, or the work waits for the operator's word. What you can check yourself is no question. `why` says what the answer rests on. The answer comes back as a decision on this task."),
 ]
 TRACE_ARG = Annotated[
     Literal["why", "effect"] | None,
@@ -632,14 +637,19 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         match segments:
             case ["atlas"] | ["atlas", ""]:
                 return Response(atlas.page(), media_type="text/html; charset=utf-8", headers=headers)
-            case ["static", "atlas", name]:
-                found = atlas.static_file(name)
+            case ["waiting"] | ["waiting", ""]:
+                return Response((waiting.UI_DIR / "index.html").read_bytes(), media_type="text/html; charset=utf-8", headers=headers)
+            case ["static", "atlas" | "waiting" as page, name]:
+                found = atlas.static_file(name, waiting.UI_DIR if page == "waiting" else atlas.UI_DIR)
                 if found is None:
                     return PlainTextResponse("Not found\n", status_code=404, headers=headers)
                 return Response(found[0], media_type=found[1], headers=headers)
             case ["api", "atlas"]:
                 actions = {"enabled": writes_allowed, "token": action_token if writes_allowed else None}
                 work = lambda: atlas.graph_payload(manifest()) | {"actions": actions}  # noqa: E731
+            case ["api", "waiting"]:
+                actions = {"enabled": writes_allowed, "token": action_token if writes_allowed else None}
+                work = lambda: waiting.payload(manifest()) | {"actions": actions}  # noqa: E731
             case ["api", "atlas", "similar"]:
                 work = lambda: atlas.similar_payload(manifest(), similar_refresher)  # noqa: E731
             case ["api", "item"]:
@@ -675,7 +685,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         if not viewer.allowed(request.headers):
             return PlainTextResponse("Forbidden\n", status_code=403)
         segments = viewer.segments_of(request.scope.get("raw_path") or request.url.path)
-        if segments[:1] in (["atlas"], ["static"], ["api"]):
+        if segments[:1] in (["atlas"], ["waiting"], ["static"], ["api"]):
             return await route_atlas(request, segments)
         query = dict(request.query_params)
         health = _runtime_health()
@@ -1141,7 +1151,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
             "`source_files` as evidence (archived, secrets redacted). `fact` sets, replaces or "
             "retires a current value under a slot; `checkpoint` hands a task over (needs project "
             "and task_id), and with status `completed` closes it. `because_of` names the records this one rests on, "
-            "`replaces` those it puts out of date. Unknown but well-formed categories are stored as `note`. "
+            "`replaces` those it puts out of date; `ask` puts a question to the operator. Unknown but well-formed categories are stored as `note`. "
             f"{WRITE_DESCRIPTION}"
         ),
     )
@@ -1159,6 +1169,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
         checkpoint: Annotated[Checkpoint | None, Field(description="Structured handoff for the next agent; requires project/task_id.")] = None,
         because_of: BECAUSE_OF_ARG = None,
         replaces: REPLACES_ARG = None,
+        ask: ASK_ARG = None,
         fact: Annotated[FactInput | None, Field(description="Explicit current assertion, e.g. {\"slot\": \"deploy.target\", \"value\": \"staging\", \"kind\": \"decision\"}. Changing a slot requires the previous fact ID in supersedes.")] = None,
         ctx: Context | None = None,
     ) -> dict:
@@ -1183,6 +1194,7 @@ def build_server(manifest_path: Path | None = None, *, profile: str = CHRONICLER
                 "fact": fact.model_dump() if fact else None,
                 "because_of": because_of,
                 "replaces": replaces,
+                "ask": ask.model_dump(exclude_defaults=True) if ask else None,
                 "domain": domain,
                 "category": category,
                 "project": project,

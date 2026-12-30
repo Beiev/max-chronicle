@@ -126,6 +126,12 @@ def resolve_entry(connection: sqlite3.Connection, entry: dict[str, Any]) -> None
     entry.update({relation: targets for relation, targets in named.items() if targets})
 
 
+def held_fact(connection: sqlite3.Connection, target: str) -> sqlite3.Row | None:
+    """The current fact the event *target* holds: such an event is not put out of date beside its fact."""
+    return connection.execute("SELECT id, slot_key FROM current_facts WHERE event_id = ? LIMIT 1",
+                              (target.partition(":")[2],)).fetchone()
+
+
 def record(connection: sqlite3.Connection, entry: dict[str, Any], event_id: str, observation_id: str, now: str) -> None:
     """Store the links of *entry*, inside its write transaction and after its fact.
 
@@ -137,8 +143,7 @@ def record(connection: sqlite3.Connection, entry: dict[str, Any], event_id: str,
             if target == f"event:{event_id}":
                 raise ValueError(f"{relation} names the record itself")
             if relation == "replaces":
-                held = connection.execute("SELECT id, slot_key FROM current_facts WHERE event_id = ? LIMIT 1",
-                                          (target.partition(":")[2],)).fetchone()
+                held = held_fact(connection, target)
                 if held is not None:
                     raise ValueError(
                         f"{target} holds the current fact {held['slot_key']}: replace that value in the same write "

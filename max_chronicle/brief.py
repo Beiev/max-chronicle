@@ -52,7 +52,8 @@ PROTOCOL = (
     "Continue a task with startup_bundle(project, task_id): it returns the checkpoint and what changed.",
     "Recall with query_memory(query, project): keywords, a question or a fact's name; get_memory(ids) gives full records.",
     "Record decisions with their why, milestones and findings with record_event: because_of names the records it rests on, "
-    "replaces the ones it puts out of date. A rule or current value goes in a fact.",
+    "replaces the ones it puts out of date. A rule or current value goes in a fact. What only the operator can settle "
+    "goes in ask, with the answer you suggest.",
     "Hand over with a checkpoint: completed, verification, open questions, next steps. When a task is finished, "
     "its last checkpoint says status completed.",
 )
@@ -306,7 +307,7 @@ def _render(
         + ("\n  " + _line(clean("; ".join(step.rstrip(".") for step in task["next_steps"])), prefix="next: ")
            if task["next_steps"] else "")
         for task in at_work
-    ] + ([_line("asleep, no record for two weeks or more: " + ", ".join(
+    ] + ([_line("asleep, nobody works on them now: " + ", ".join(
             clean(task["task_id"]) if project else f"{clean(task['project'])}/{clean(task['task_id'])}"
             for task in asleep), 2 * BRIEF_LINE_CHARS)] if asleep else [])))
     shown, others = _shown_facts(facts, project)

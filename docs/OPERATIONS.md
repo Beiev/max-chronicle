@@ -526,6 +526,38 @@ shows the previous edges meanwhile. `chronicle atlas similar` runs a pass by han
 (`--full` compares every pair again).
 
 
+### What waits for you
+
+`http://127.0.0.1:<port>/ui/waiting` is one list of what only the operator can
+settle, each question with an answer ready: the first button agrees with it. The
+overview and the Atlas say how many wait; when nothing does, the page is empty.
+
+- **Needs your answer** and **Records disagree:** what agents asked
+  (`record_event` with `ask`, see [CONCEPTS.md](CONCEPTS.md#questions-for-the-operator)).
+  Of two records at odds the newer one, the older one or both can hold.
+- **Can be closed:** tasks an agent found finished, or a project it found on hold;
+  and two rules that need no agent. A project where every open task has been silent
+  for 30 days is one question (projects with one or two such tasks share a row).
+  Tasks whose last checkpoint left neither steps nor questions are another, a day
+  after that checkpoint.
+
+A sleeping task by itself is no question. *Leave* holds for a task until somebody
+works on it again; *Later* asks again in two weeks.
+
+*Agree to the memory edits* gives the suggested answer to every row the page can
+carry out itself: records put out of date, tasks closed or put to rest. The other
+answers are only recorded, as a decision by `operator` on the task that asked, and an
+agent carries them out. If the tasks of a row have changed since the page was loaded,
+the answer is refused and the row shows what it is about now.
+
+One answer is one event by `operator` and holds all that it changed. *Undo* (beside a
+fresh answer, and for two weeks under *Answered*) hides that event as a quarantined
+one (its guard says `operator_unanswered`), and the links, tasks and briefs are as
+they were. The page posts to the Atlas's action address under the same checks.
+
+The page speaks English and Russian: `language = "ru"` under `[settings]` of the
+manifest.
+
 ## Notes written on purpose
 
 Agents often keep durable notes as files, such as Claude's file memory. With a

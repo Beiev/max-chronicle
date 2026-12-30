@@ -227,6 +227,12 @@ def take(manifest: dict[str, Any], fields: dict[str, Any], *, defer_embedding: b
                        value=fields.get("value"), **request)
     if action == "withdraw":
         return withdraw(manifest, target=parse_target(target), **request)
+    if action in ("answer", "unanswer"):  # the page of what waits
+        from . import waiting  # noqa: PLC0415 - it reads the memory, which validates with what it reads
+
+        if action == "answer":
+            return waiting.answer(manifest, key=str(target or ""), said=str(fields.get("said") or ""), seen=fields.get("seen"), **request)
+        return waiting.unanswer(manifest, target=parse_target(target), **request)
     if action in ("link", "unlink"):
         return link(manifest, target=parse_target(target), of=parse_target(fields.get("of")),
                     relation=str(fields.get("relation") or ""), draw=action == "link", **request)

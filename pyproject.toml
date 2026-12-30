@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "max-chronicle"
-version = "0.36.0"
+version = "0.37.0"
 description = "Local-first durable memory for AI agents: append-only events, snapshots, hybrid recall, MCP server."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,7 +30,7 @@ include = ["max_chronicle*"]
 
 [tool.setuptools.package-data]
 max_chronicle = ["migrations/*.sql", "migrations/down/*.sql", "docs/*.md", "ui/atlas/*.html", "ui/atlas/*.js",
-                 "ui/atlas/*.css"]
+                 "ui/atlas/*.css", "ui/waiting/*.html", "ui/waiting/*.js", "ui/waiting/*.css"]
 
 [project.optional-dependencies]
 dev = [

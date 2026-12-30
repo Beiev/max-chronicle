@@ -35,10 +35,14 @@ it and the old one stays inspectable.
   later checkpoint with next steps reopens it. An open task without any record for
   two weeks is `dormant`: it leaves the list of work, keeps its checkpoint, and
   wakes with the next record. Upkeep of the memory (category `maintenance`, such
-  as a corrected fact) wakes nothing, and silence never closes a task.
+  as a corrected fact) wakes nothing, nor does a question to the operator, and
+  silence never closes a task. The operator can close tasks, or put a project's
+  tasks to rest, on the page of what waits.
 - **Link.** What a record rests on (`because_of`) and what it puts out of date
   (`replaces`), named by its author. A replaced event stays in the history, ranks
   below current ones and points to the record that holds.
+- **Question.** What only the operator can settle (`ask`), asked in a record with
+  the answer its author suggests. It waits on the operator's page.
 - **Note.** A file an agent keeps on purpose (such as Claude's file memory),
   indexed section by section so every agent can recall it. Chronicle never writes
   to a note.
@@ -138,6 +142,42 @@ guesses no others: what is merely similar is not linked.
 the reasons and `trace="effect"` forward to what came of it. If a replacement was a
 mistake, mark it stale in the Atlas: what it replaced holds again. The operator can
 also draw a link there between two records that stand already, and take it back.
+
+
+## Questions for the operator
+
+An agent that finds two records at odds, or work that waits for a word of the
+operator, asks in what it records:
+
+```json
+{
+  "text": "Two decisions on who rotates the logs still read as current",
+  "why": "The call of 18 December came later",
+  "project": "demo",
+  "ask": {
+    "question": "Who rotates the logs?",
+    "suggest": "The host",
+    "was": "Every service its own",
+    "now": "The host, for all of them",
+    "if_agreed": {"replace": ["event:<the older decision>"], "by": "event:<the newer one>"}
+  }
+}
+```
+
+- `question`, `suggest` and `other` are what the operator reads and presses, in the
+  operator's language; `why` is what the answer rests on. Of two records at odds
+  `other` is that the older one holds; the page adds "both hold" by itself.
+- `if_agreed` is what the memory then does by itself: `replace` puts records out of
+  date (`by` names the one that holds; left out, it is this record, whose text then
+  says in full what holds), `close` closes finished tasks, `rest` puts the tasks of
+  a project on hold to sleep until somebody works on them again.
+- Without `if_agreed` the answer is only recorded, as a decision by `operator` on
+  the task that asked, and wakes that task for the agent that carries it out.
+
+A question that could change nothing is refused when it is asked. It stops waiting
+when it is answered, when its record is replaced, when its task is closed, or when
+nothing is left of what it would change. No brief and no search says that something
+waits: only the operator is asked. `get_memory` of the record tells the `answer`.
 
 
 ## One name per project, domain and agent

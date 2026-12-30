@@ -24,7 +24,7 @@ import re
 from typing import Any
 from urllib.parse import quote, unquote, urlencode
 
-from . import curation
+from . import curation, waiting
 from .agent_surface import get_items, gist, index_view
 from .brief import FAILED_RUN_STATUSES, _read_only, _warnings
 from .memory import OPEN_TASK_STATES, _scope_filter, open_tasks, task_states
@@ -102,7 +102,7 @@ def _page(title: str, body: str) -> str:
         f"<title>{_e(title)} · Chronicle</title><style>{STYLE}</style></head><body>"
         "<header><b>Chronicle</b><nav>"
         + _link("/ui", "Overview") + _link("/ui/facts", "Facts") + _link("/ui/search", "Search")
-        + _link("/ui/atlas", "Atlas")
+        + _link("/ui/atlas", "Atlas") + _link("/ui/waiting", "Waiting for you")
         + "</nav></header>"
         f"<main><h1>{_e(title)}</h1>{body}</main></body></html>"
     )
@@ -185,6 +185,7 @@ def overview(manifest: dict[str, Any], runtime: dict[str, Any] | None = None) ->
         backup = connection.execute(
             "SELECT started_at_utc FROM backup_runs WHERE status = 'ok' ORDER BY started_at_utc DESC LIMIT 1").fetchone()
         warnings = _warnings(connection, now, (*FAILED_RUN_STATUSES, "issues"))
+        waits = waiting.count(connection, identities)
     merged: dict[str, dict[str, Any]] = {}
     for row in projects:
         name = identities.project(row["project"]) or row["project"]
@@ -193,6 +194,8 @@ def overview(manifest: dict[str, Any], runtime: dict[str, Any] | None = None) ->
         entry["last"] = max(entry["last"], row["last"] or "")
     body = [f"<div class=\"card\">{_health(runtime or {}) or '<span class=muted>Process details appear when served by the HTTP server.</span>'}"
             f"<br><span class=\"muted\">last good backup {_when(backup[0]) if backup else 'never'}</span></div>"]
+    if waits:
+        body.append("<div class=\"card\">" + _link("/ui/waiting", f"{waits} decision{'' if waits == 1 else 's'} waiting for you") + "</div>")
     if warnings:
         body.append("<div class=\"card warn\">" + "<br>".join(_e(w) for w in warnings) + "</div>")
     body.append("<h2>Tasks at work</h2>")
@@ -386,6 +389,12 @@ def item_page(manifest: dict[str, Any], identifier: str) -> str | None:
         fact = item["fact"]
         parts.append(f"<h2>Fact</h2><div class=\"card\">{_link('/ui/facts?' + urlencode({'slot': fact.get('slot', '')}), fact.get('slot'))}"
                      f" = {_e(fact.get('value'))} <span class=\"pill\">{_e(fact.get('kind'))}</span></div>")
+    if item.get("ask"):
+        answer = item.get("answer")
+        said = (f"{_event_link(answer['event'][6:], answer['said'])}, {_when(answer['since'])}" if isinstance(answer, dict)
+                else _link("/ui/waiting", answer))
+        parts.append(f"<h2>Question to the operator</h2><div class=\"card\">{_e(item['ask'].get('question'))}<br>"
+                     f"<span class=\"muted\">suggested: {_e(item['ask'].get('suggest'))}</span><br>Answer: {said}</div>")
     parts.append(_links_html(item))
     if item.get("source_files"):
         parts.append("<h2>Evidence files</h2>" + _list([str(path) for path in item["source_files"]]))
